@@ -1,0 +1,55 @@
+# Exchange Simulator
+
+A judge for C++ matching engines. Upload a `.cpp` file; the platform checks that it matches orders correctly, measures how fast it is, and ranks it on a leaderboard.
+
+- [How it works](docs/architecture.md): design, scoring and known limits ([PDF](docs/architecture.pdf))
+- [Hackathon brief](docs/hackathon-brief.pdf)
+
+## Run it
+
+You need Docker. The first start also generates about 3.5 GB of order files.
+
+```bash
+docker compose up --build      # http://localhost:3000
+```
+
+Submissions are kept in Redis unless you set `S3_BUCKET_NAME`. See [.env.example](.env.example) for all settings.
+
+For development, `./start_cluster.sh` runs the services directly, with a hot-reloading frontend on http://localhost:5173. It needs Node 22, g++ and Docker.
+
+## Write an engine
+
+Implement [`ExchangeEngine`](core/include/ExchangeEngine.h) and define `CreateEngine()`.
+
+- Match on price, then arrival order.
+- A cancel carries the target's `sequence_id` in its `price` field.
+- Reject an order that would trade against the same `client_id`.
+- Drop an order whose `sequence_id` was already seen.
+- Call `Telemetry::ReportTrade()` for every fill, inside `ProcessOrder()`.
+
+Orders arrive one at a time: the next one is sent only after `ProcessOrder()` returns.
+
+The [examples](examples/) go from naive to fast. L1 is too slow to finish the correctness phase.
+
+## Test
+
+```bash
+./scripts/test.sh        # unit and native integration tests
+node tests/e2e.js        # against a running stack; includes cheating engines
+```
+
+After editing `docs/architecture.md`, run `./scripts/build_docs.sh` to update the PDF.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `core/` | C++ that runs in the sandbox: the trusted wrapper (`src`), the engine runtime (`engine`) and shared headers (`include`) |
+| `native/` | C++ tools that run outside it: bot fleet, order replay, verifier, order file generator |
+| `worker/` | Job runner, with `phases/`, `sandbox/` and `load/` |
+| `bot_node/` | Starts the bot fleet on request |
+| `gateway/` | API and web page |
+| `shared/` | Queue, storage, scoring and benchmark settings |
+| `examples/` | Sample engines |
+| `tests/` | Tests, including hostile engines |
+| `data/`, `build/` | Generated; not in git |

@@ -74,6 +74,10 @@
   padding: 18px;
 }
 
+.deployPanel .sectionTitle {
+  margin-bottom: 16px;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -285,7 +289,7 @@
 
 .metricGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   gap: 6px;
 }
 

@@ -1,19 +1,15 @@
-# Use a lightweight Linux image with a C++ compiler
-FROM alpine:latest
-
-# Install g++ and standard libraries (apk is Alpine's package manager)
-# --no-cache keeps the image incredibly small by deleting installation temp files
-RUN apk add --no-cache g++ make bash
-
-# Trusted core infrastructure — overridden at runtime by worker.js via:
-#   -v <repo>/core:/core:ro
-WORKDIR /core
+# Sandbox image, used for three kinds of container (see worker/sandbox/):
+# compiling a submission, running the engine, and running the trusted wrapper.
+FROM alpine:3.22 AS wrapper
+RUN apk add --no-cache g++
 COPY core/ /core/
-RUN chmod +x /core/runner.sh
+RUN g++ -O3 -std=c++17 -I/core/include /core/src/*.cpp -o /wrapper -lpthread
 
-# CRITICAL: Switch the working directory to where the participant's code will be injected
-# When the worker.js runs `docker run -v ./run_env/job_123:/sandbox`, this is where it lands.
-WORKDIR /sandbox
-
-# The container will start by executing our runner script
-ENTRYPOINT ["/core/runner.sh"]
+FROM alpine:3.22
+RUN apk add --no-cache g++
+COPY core/include/ /opt/hft/include/
+COPY core/engine/ /opt/hft/engine/
+COPY core/compile.sh /opt/hft/compile.sh
+COPY --from=wrapper /wrapper /opt/hft/wrapper
+USER 10001:10001
+WORKDIR /tmp

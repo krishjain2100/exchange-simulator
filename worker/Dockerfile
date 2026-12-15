@@ -1,25 +1,17 @@
-FROM node:20-bullseye
+FROM node:22-bookworm AS native
+WORKDIR /src
+COPY core/ core/
+COPY native/ native/
+COPY scripts/build_native.sh scripts/
+RUN scripts/build_native.sh bot_replay verifier generate_orders
 
-# Install Docker CLI
-RUN apt-get update && \
-    apt-get install -y ca-certificates curl gnupg && \
-    install -m 0755 -d /etc/apt/keyrings && \
-    curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg && \
-    chmod a+r /etc/apt/keyrings/docker.gpg && \
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bullseye stable" > /etc/apt/sources.list.d/docker.list && \
-    apt-get update && \
-    apt-get install -y docker-ce-cli && \
-    rm -rf /var/lib/apt/lists/*
-
+FROM node:22-bookworm-slim
+COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /workspace/worker
-
-# Cache NPM install
 COPY worker/package*.json ./
-RUN npm install
-
-# Copy source and compile natively inside the image
-COPY . /workspace
-RUN g++ -std=c++17 -O2 -pthread -I/workspace/core/include bot_replay.cpp -o /usr/local/bin/bot_replay && \
-    g++ -std=c++17 -O2 -pthread -I/workspace/core/include verifier.cpp /workspace/core/src/Hash.cpp -o /usr/local/bin/verifier
-
+RUN npm ci --omit=dev
+COPY --from=native /src/build/ /workspace/build/
+COPY shared/ /workspace/shared/
+COPY scripts/build_order_files.js /workspace/scripts/
+COPY worker/ ./
 CMD ["node", "worker.js"]

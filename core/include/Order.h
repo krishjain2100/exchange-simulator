@@ -7,7 +7,7 @@ enum class OrderType : uint8_t {
   LIMIT = 1,
   MARKET = 2,
   CANCEL = 3,
-  POISON = 9, // Wire-only shutdown sentinel (never reaches the engine book)
+  POISON = 9, // Wire-only: ends the probe numbered in sequence_id
 };
 
 struct Order {

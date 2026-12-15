@@ -1,0 +1,12 @@
+@page { size: A4; margin: 20mm 18mm; }
+body { font: 10.5pt/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; color: #1c1e21; }
+h1 { font-size: 22pt; margin: 0 0 12pt; }
+h2 { font-size: 15pt; margin: 20pt 0 6pt; }
+h3 { font-size: 12pt; margin: 14pt 0 4pt; }
+h2, h3 { break-after: avoid; }
+code, pre { font-family: Menlo, Consolas, monospace; font-size: 9pt; }
+pre { background: #f4f5f7; padding: 10pt; border-radius: 4pt; line-height: 1.35; break-inside: avoid; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; break-inside: avoid; }
+th, td { border-bottom: 0.5pt solid #ccd0d5; padding: 4pt 8pt; text-align: left; vertical-align: top; }
+li { margin: 2pt 0; }
+a { color: inherit; }

@@ -1,24 +1,44 @@
 const path = require('path');
 const benchmark = require('../shared/benchmarkConfig');
 
-const CORE_DIR = path.resolve(__dirname, '../core');
-const WORK_DIR = path.resolve(__dirname, '../run_env');
+// Where scripts/build_native.sh puts its output.
+const BUILD_DIR = path.resolve(__dirname, '../build');
+
+const intEnv = (name, fallback) => {
+    const value = Number.parseInt(process.env[name] ?? '', 10);
+    return value > 0 ? value : fallback;
+};
 
 module.exports = {
     ...benchmark,
-    CORE_DIR,
-    WORK_DIR,
-    BOT_REPLAY_BINARY: process.env.BOT_REPLAY_BINARY || path.join(__dirname, 'bot_replay'),
-    VERIFIER_BINARY: process.env.VERIFIER_BINARY || path.resolve(__dirname, 'verifier'),
-    BUCKET_NAME: process.env.S3_BUCKET_NAME || 'my-hackathon-submissions',
-    PROBE_READY_LOG_MARKER: '[Wrapper] Probe ready',
-    ENGINE_READY_TIMEOUT_MS: 30000,
-    PROBE_READY_TIMEOUT_MS: 30000,
-    ENGINE_READY_SETTLE_MS: 250,
-    DOCKER_HARD_LIMIT_MS: 480000,
-    DOCKER_MAX_MEMORY_MB: 4096,
-    DOCKER_MAX_CPUS: 4,
-    PHASE1_TIMEOUT_MS: 30000,
-    PHASE1_FORCE_STOP_MS: 120000,
-    PHASE1_LOAD_FAILURE_MSG: 'Engine could not finish Phase 1 within 60s',
+    WORK_DIR: path.resolve(__dirname, '../data/jobs'),
+    BOT_REPLAY_BINARY: process.env.BOT_REPLAY_BINARY || path.join(BUILD_DIR, 'bot_replay'),
+    VERIFIER_BINARY: process.env.VERIFIER_BINARY || path.join(BUILD_DIR, 'verifier'),
+
+    SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'hft-sandbox',
+    // Network the wrapper joins when the worker itself runs in a container.
+    // Contestant containers never get a network.
+    DOCKER_NET: process.env.DOCKER_NET || '',
+
+    // Different users, so neither container can touch the other's files.
+    WRAPPER_USER: '10002:10002',
+    ENGINE_USER: '10001:10001',
+
+    WRAPPER_CPUS: 2,
+    WRAPPER_MEMORY_MB: 2048,
+    ENGINE_CPUS: 2,
+    ENGINE_MEMORY_MB: 4096,
+    // Optional core pinning, e.g. WRAPPER_CPUSET=2,3 ENGINE_CPUSET=4,5
+    WRAPPER_CPUSET: process.env.WRAPPER_CPUSET || '',
+    ENGINE_CPUSET: process.env.ENGINE_CPUSET || '',
+
+    COMPILE_TIMEOUT_MS: 120_000,
+    SANDBOX_START_TIMEOUT_MS: 90_000,
+    SANDBOX_HARD_LIMIT_MS: 900_000,
+
+    FLEET_BOTS: intEnv('FLEET_BOTS', 1020),
+    FLEET_SHARDS: intEnv('FLEET_SHARDS', 1),
+    FLEET_TIMEOUT_MS: 60_000,
+    PHASE1_DRAIN_TIMEOUT_MS: 120_000,
+    PROBE_FINISH_TIMEOUT_MS: 90_000,
 };

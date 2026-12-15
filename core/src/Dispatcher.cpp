@@ -1,177 +1,145 @@
 #include "Dispatcher.h"
-#include "Artifacts.h"
+#include "Clock.h"
 #include "Constants.h"
-#include "Telemetry.h"
+#include "Hash.h"
+#include "TradeLog.h"
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
-#include <time.h>
 
 namespace {
 
-bool IsQueueOverflow(size_t depth, size_t max_depth) {
-  return depth > max_depth;
-}
+// Highest order rate over a full second. Partial seconds are ignored because a
+// short tail would inflate the rate.
+class PeakRate {
+public:
+  void OnOrder(uint64_t now_ns) {
+    if (window_start_ns_ == 0)
+      window_start_ns_ = now_ns;
+    ++orders_in_window_;
 
-uint64_t ElapsedNs(const timespec &start, const timespec &end) {
-  return (end.tv_sec - start.tv_sec) * 1000000000ULL +
-         (end.tv_nsec - start.tv_nsec);
-}
-
-uint64_t TimespecToNs(const timespec &ts) {
-  return static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
-         static_cast<uint64_t>(ts.tv_nsec);
-}
-
-// Peak 1-second order rate observed before shutdown.
-struct PeakOpsTracker {
-  uint64_t window_start_ns = 0;
-  uint64_t orders_in_window = 0;
-  uint64_t max_ops = 0;
-
-  void CloseWindow(uint64_t now_ns) {
-    if (window_start_ns == 0)
-      return;
-
-    const uint64_t elapsed = now_ns - window_start_ns;
-    // Only full 1-second windows count — partial tails (e.g. queue drain)
-    // would otherwise inflate peak ops far above total orders.
-    if (elapsed < 1'000'000'000ULL)
-      return;
-
-    const uint64_t rate = orders_in_window * 1'000'000'000ULL / elapsed;
-    max_ops = std::max(max_ops, rate);
-  }
-
-  void OnOrderProcessed(uint64_t now_ns) {
-    if (window_start_ns == 0)
-      window_start_ns = now_ns;
-
-    orders_in_window++;
-
-    const uint64_t elapsed = now_ns - window_start_ns;
-    if (elapsed >= 1'000'000'000ULL) {
-      CloseWindow(now_ns);
-      window_start_ns = now_ns;
-      orders_in_window = 0;
+    const uint64_t elapsed = now_ns - window_start_ns_;
+    if (elapsed >= kNanosPerSecond) {
+      peak_ = std::max<uint64_t>(peak_, orders_in_window_ * kNanosPerSecond / elapsed);
+      window_start_ns_ = now_ns;
+      orders_in_window_ = 0;
     }
   }
+  uint64_t Get() const { return peak_; }
 
-  void Finalize(uint64_t now_ns) {
-    CloseWindow(now_ns);
-  }
+private:
+  uint64_t window_start_ns_ = 0;
+  uint64_t orders_in_window_ = 0;
+  uint64_t peak_ = 0;
 };
+
+// Samples the run at intervals and trips after several bad samples in a row,
+// so that a single hiccup does not fail an engine.
+class HealthMonitor {
+public:
+  explicit HealthMonitor(const RunContext &ctx) : ctx_(ctx) {}
+
+  // Returns why the engine is unhealthy, or nullptr.
+  const char *Check(uint64_t order_count, size_t queue_depth, uint64_t latency_ns) {
+    if (order_count % HEALTH_CHECK_INTERVAL != 0)
+      return nullptr;
+
+    const bool is_behind = queue_depth > ctx_.BreachQueueDepth();
+    const bool is_slow = latency_ns > ctx_.BreachProcessNs();
+    if (!is_behind && !is_slow) {
+      bad_samples_ = 0;
+      return nullptr;
+    }
+    if (++bad_samples_ < ctx_.BreachDebounce())
+      return nullptr;
+
+    if (is_behind && is_slow)
+      return "health_breach_queue_depth_and_latency";
+    return is_behind ? "health_breach_queue_depth" : "health_breach_latency";
+  }
+
+private:
+  const RunContext &ctx_;
+  uint32_t bad_samples_ = 0;
+};
+
+// False if the engine reported a fill on an instrument that does not exist.
+bool RecordTrades(const std::vector<Channel::Message> &trades) {
+  for (const Channel::Message &trade : trades) {
+    if (trade.instrument < 1 || trade.instrument > NUM_INSTRUMENTS)
+      return false;
+    TradeLog::Append(trade.instrument,
+                     HashTrade(trade.instrument, trade.a, trade.b, trade.d, trade.c));
+  }
+  return true;
+}
+
+void LoseEngine(RunResult &result, const char *reason) {
+  result.engine_lost = true;
+  result.reason = reason;
+}
 
 } // namespace
 
-void RunDispatcher(ExchangeEngine *engine, RunContext &ctx) {
-  const bool benchmark = ctx.IsBenchmarkMode();
-  const size_t max_queue_depth = ctx.MaxQueueDepth();
-  const size_t reserve = benchmark ? BENCHMARK_LATENCY_CAP : 32'000'000;
+void RunDispatcher(EngineClient &engine, RunContext &ctx, RunResult &result) {
+  const RunMode mode = ctx.Mode();
+  HealthMonitor health(ctx);
+  PeakRate peak_rate;
+  uint64_t first_start_ns = 0;
+  uint64_t last_end_ns = 0;
 
-  if (benchmark) {
-    ctx.latencies.reserve(reserve);
-  } else {
-    ctx.input_ledger.reserve(reserve);
-  }
+  if (mode == RunMode::Capacity)
+    ctx.WaitForIngressComplete();
 
-  std::cout << "[Wrapper] Dispatcher awaiting orders..." << std::endl;
-
-  const char *shutdown_reason = "graceful";
-  bool have_window = false;
-  timespec window_start{}, window_end{};
-  PeakOpsTracker peak_ops;
-
-  uint32_t check_counter = 0;
-  uint32_t consecutive_breaches = 0;
-
-  while (true) {
-    auto result = ctx.DequeueOrder();
-    if (!result.order)
-      break;
-
-    if (!benchmark && IsQueueOverflow(result.queue_depth, max_queue_depth)) {
-      std::cout << "\n[Wrapper FATAL] Queue Overflow! Backlog exceeded "
-                << max_queue_depth << " orders. Tripping Breaker...\n";
-      shutdown_reason = "queue_overflow";
-      ctx.SignalShutdown();
+  QueuedOrder queued;
+  size_t queue_depth = 0;
+  while (ctx.DequeueOrder(queued, queue_depth)) {
+    if (mode == RunMode::Correctness && queue_depth > PHASE1_MAX_QUEUE_DEPTH) {
+      result.reason = "queue_overflow";
       break;
     }
 
-    const Order &order = *result.order;
-    if (!benchmark)
-      ctx.input_ledger.push_back(order);
+    // Logged before the engine sees it, in memory the engine cannot reach.
+    ctx.input_ledger.push_back(queued.order);
 
-    timespec start_ts{}, end_ts{};
-    clock_gettime(CLOCK_MONOTONIC, &start_ts);
-    engine->ProcessOrder(order);
-    clock_gettime(CLOCK_MONOTONIC, &end_ts);
+    const uint64_t start_ns = MonotonicNowNs();
+    const EngineClient::Status status = engine.ProcessOrder(queued.order, SLA_THRESHOLD_NS);
+    const uint64_t end_ns = MonotonicNowNs();
+    const uint64_t latency_ns = end_ns - start_ns;
 
-    if (!have_window) {
-      window_start = start_ts;
-      have_window = true;
+    if (status == EngineClient::Status::Timeout) {
+      LoseEngine(result, "sla_breach");
+      break;
     }
-    window_end = end_ts;
+    if (status == EngineClient::Status::ProtocolViolation || !RecordTrades(engine.messages())) {
+      LoseEngine(result, "protocol_violation");
+      break;
+    }
 
-    const uint64_t duration = ElapsedNs(start_ts, end_ts);
+    ++result.orders;
+    peak_rate.OnOrder(end_ns);
+    if (first_start_ns == 0)
+      first_start_ns = start_ns;
+    last_end_ns = end_ns;
 
-    if (benchmark) {
-      if (++check_counter % 1000 == 0) {
-        const bool q_breached = (result.queue_depth > BENCHMARK_FAILURE_QUEUE_DEPTH);
-        const bool l_breached = (duration > BENCHMARK_FAILURE_PROCESS_TIME_NS);
-        const bool breached = q_breached || l_breached;
+    if (mode == RunMode::Correctness)
+      continue;
 
-        if (breached) {
-          if (++consecutive_breaches >= 3) {
-            const char *reason = "unknown";
-            if (q_breached && l_breached) {
-              reason = "queue_depth and latency exceeded";
-            } else if (q_breached) {
-              reason = "queue_depth exceeded";
-            } else if (l_breached) {
-              reason = "latency exceeded";
-            }
-            std::cout << "\n[Wrapper FATAL] Health Breach (" << reason << ")! Queue depth: "
-                      << result.queue_depth << " | Latency: " << duration << " ns" << std::endl;
-            shutdown_reason = "health_breach";
-            ctx.SignalHealthBreach();
-            break;
-          }
-        } else {
-          consecutive_breaches = 0;
-        }
+    ctx.latencies.push_back(latency_ns);
+    ctx.ack_latencies.push_back(end_ns - queued.ingress_ns);
+
+    if (mode == RunMode::Benchmark) {
+      if (const char *problem = health.Check(result.orders, queue_depth, latency_ns)) {
+        result.reason = problem;
+        break;
       }
     }
-
-    if (!benchmark && duration > SLA_THRESHOLD_NS) {
-      std::cout << "\n[Wrapper FATAL] SLA Breach Detected! Execution took "
-                << duration << " ns. Tripping Circuit Breaker...\n";
-      shutdown_reason = "sla_breach";
-      ctx.SignalShutdown();
-      break;
-    }
-
-    if (benchmark && ctx.latencies.size() < BENCHMARK_LATENCY_CAP)
-      ctx.latencies.push_back(duration);
-
-    peak_ops.OnOrderProcessed(TimespecToNs(end_ts));
   }
 
-  if (have_window) {
-    peak_ops.Finalize(TimespecToNs(window_end));
-  }
+  // Harmless after a normal finish; stops the network thread after a failure.
+  ctx.SignalShutdown();
 
-  const uint64_t processing_duration_ns =
-      have_window ? ElapsedNs(window_start, window_end) : 0;
-
-  if (benchmark) {
-    const uint64_t trades_executed = Telemetry::GetTotalTradeCount();
-    const uint64_t orders_processed = ctx.latencies.size();
-    Artifacts::FinalizeProbe(orders_processed, trades_executed, processing_duration_ns,
-                             peak_ops.max_ops, shutdown_reason, ctx.latencies);
-    return;
-  }
-
-  Artifacts::FinalizeAndExit(engine, ctx, processing_duration_ns, shutdown_reason,
-                             peak_ops.max_ops);
+  result.trades = TradeLog::TotalTrades();
+  result.duration_ns = last_end_ns - first_start_ns;
+  result.max_ops = peak_rate.Get();
 }

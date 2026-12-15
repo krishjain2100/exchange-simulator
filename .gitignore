@@ -1,14 +1,21 @@
+# Dependencies and build output
 node_modules/
-.DS_Store
-.env
-*.log
-/run_env
-/uploads
-dist/
 build/
-*.txt
-*.bin
-bot_node/bot_fleet
-scripts/generate_nasdaq_level
-worker/bot_replay
-worker/verifier
+dist/
+
+# Generated order files and running jobs
+data/
+
+# Credentials
+.env
+.env.*
+!.env.example
+*accessKeys*.csv
+*.pem
+*.key
+
+# Other
+.DS_Store
+*.log
+*.mp4
+compile_flags.txt

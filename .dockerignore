@@ -1,10 +1,20 @@
-# .dockerignore
-node_modules/
-gateway/
-bot_node/
-worker/node_modules/
-worker/levels/
-run_env/
-Sample Engines/
-.git/
-dump.rdb
+**/node_modules
+**/.DS_Store
+**/dist
+.git
+.vscode
+build/
+data/
+docs/
+examples/
+tests/
+
+# Credentials must never end up in an image layer.
+.env
+.env.*
+*.csv
+*.pem
+*.key
+
+*.mp4
+*.pdf

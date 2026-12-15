@@ -1,32 +1,19 @@
 #pragma once
-#include "ExchangeEngine.h"
-#include "Order.h"
+#include "Dispatcher.h"
+#include "EngineClient.h"
 #include "RunContext.h"
-#include <cstdint>
-#include <vector>
+#include <string>
 
+// Everything the worker reads back. Written by the wrapper process only, to a
+// directory that is never mounted into the contestant container.
 namespace Artifacts {
 
-void WriteInputLedger(const std::vector<Order> &ledger);
-void WriteVerificationPayload(ExchangeEngine *engine);
-void WriteThroughputMetrics(uint64_t orders_processed, uint64_t trades_executed,
-                            uint64_t processing_duration_ns, uint64_t max_ops,
-                            const char *shutdown_reason);
-void WriteBenchmarkMetrics(uint64_t orders_processed, uint64_t trades_executed,
-                           uint64_t processing_duration_ns, uint64_t max_ops,
-                           const char *shutdown_reason,
-                           const std::vector<uint64_t> &latencies);
+// orders,trades,duration_ns,max_ops,reason,p50,p90,p99,ack_p50,ack_p90,ack_p99
+bool WriteMetrics(const std::string &path, const RunResult &result, RunContext &ctx);
 
-// Phase 2: write per-probe metrics and signal readiness for the next bracket.
-void FinalizeProbe(uint64_t orders_processed, uint64_t trades_executed,
-                   uint64_t processing_duration_ns, uint64_t max_ops,
-                   const char *shutdown_reason,
-                   const std::vector<uint64_t> &latencies);
-
-// Phase 1 (correctness): input_ledger.bin + payload.bin + phase1_throughput.txt
-// Phase 2 (benchmark): phase2_metrics.txt — orders,trades,duration,max_ops,reason,p50,p90,p99
-void FinalizeAndExit(ExchangeEngine *engine, RunContext &ctx,
-                     uint64_t processing_duration_ns, const char *shutdown_reason,
-                     uint64_t max_ops);
+// input_ledger.bin: every order in the sequence the engine saw it.
+// payload.bin: per instrument, trade hashes followed by the final book hash.
+// Updates result if the engine fails to hand over its book.
+bool WriteVerification(EngineClient &engine, RunContext &ctx, RunResult &result);
 
 } // namespace Artifacts

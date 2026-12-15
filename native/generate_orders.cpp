@@ -1,6 +1,6 @@
-// Generates a deterministic NASDAQ-style mixtape for one benchmark level.
-// Usage: generate_nasdaq_level <out.bin> <multiplier> <baseline_ops>
-//        <duration_sec> <start_seq>
+// Generates a reproducible NASDAQ-style order file for one benchmark level.
+// Usage: generate_orders <out.bin> <multiplier> <baseline_ops>
+//        <duration_sec> <start_seq> [--deep-book]
 
 #include "Order.h"
 #include <algorithm>
@@ -227,6 +227,43 @@ void SeedBook(std::vector<Order> &out, uint64_t &seq,
   }
 }
 
+// Limit price on the order's own side of the market, so that it rests.
+uint64_t PassivePrice(std::mt19937 &rng, uint16_t instr, Side side) {
+  constexpr int kDeepLevels = 500;
+  const uint64_t offset = (1 + rng() % kDeepLevels) * kSpreadTick;
+  return side == Side::BUY ? MidFor(instr) - offset : MidFor(instr) + offset;
+}
+
+// The capacity workload. Thousands of orders rest at any time, so the cost of
+// finding and cancelling one of them dominates, as it does on a real exchange.
+void GenerateDeepBook(std::vector<Order> &out, uint64_t &seq,
+                      std::deque<CancelableOrder> &resting, std::mt19937 &rng,
+                      size_t budget) {
+  constexpr size_t kTargetResting = 20'000;
+  constexpr int kMarketPercent = 4;
+
+  while (out.size() < budget) {
+    const bool is_deep = resting.size() >= kTargetResting;
+    const int roll = static_cast<int>(rng() % 100);
+    const uint16_t instr = static_cast<uint16_t>(1 + rng() % kNumInstruments);
+    const Side side = (rng() % 2) ? Side::BUY : Side::SELL;
+
+    if (is_deep && roll < kMarketPercent) {
+      const uint32_t client = MakeClientId(Session::Taker, static_cast<int>(rng() % 512));
+      out.push_back(MakeOrder(seq++, client, instr, OrderType::MARKET, MidFor(instr),
+                              LogNormalQty(rng, 10, 30), side));
+    } else if (is_deep) {
+      CancelResting(out, seq, resting, rng);
+    } else {
+      const uint32_t client = MakeClientId(Session::MM, static_cast<int>(rng() % 512));
+      const uint64_t new_seq = seq++;
+      out.push_back(MakeOrder(new_seq, client, instr, OrderType::LIMIT,
+                              PassivePrice(rng, instr, side), LogNormalQty(rng, 10, 30), side));
+      TrackResting(resting, {new_seq, client, instr, side});
+    }
+  }
+}
+
 bool ValidateCancelEncoding(const std::vector<Order> &orders) {
   std::unordered_set<uint64_t> seen;
   seen.reserve(orders.size());
@@ -249,7 +286,7 @@ bool ValidateCancelEncoding(const std::vector<Order> &orders) {
 
 int main(int argc, char **argv) {
   if (argc < 6) {
-    std::cerr << "Usage: generate_nasdaq_level <out.bin> <multiplier> "
+    std::cerr << "Usage: generate_orders <out.bin> <multiplier> "
                  "<baseline_ops> <duration_sec> <start_seq>\n";
     return 1;
   }
@@ -271,7 +308,11 @@ int main(int argc, char **argv) {
   std::mt19937 rng(0x17CABEEFu +
                    static_cast<unsigned>(multiplier * 9973.0));
 
-  SeedBook(orders, seq, resting);
+  const bool deep_book = argc > 6 && std::string(argv[6]) == "--deep-book";
+  if (deep_book)
+    GenerateDeepBook(orders, seq, resting, rng, budget);
+  else
+    SeedBook(orders, seq, resting);
 
   const size_t flow_budget = budget > orders.size() ? budget - orders.size() : 0;
   const size_t opening = flow_budget / 10;

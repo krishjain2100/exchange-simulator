@@ -1,123 +1,118 @@
 #include "RunContext.h"
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
+
+namespace {
+
+uint64_t EnvOr(const char *name, uint64_t fallback) {
+  const char *raw = std::getenv(name);
+  if (raw == nullptr || raw[0] == '\0')
+    return fallback;
+  const uint64_t value = std::strtoull(raw, nullptr, 10);
+  return value > 0 ? value : fallback;
+}
+
+RunMode ModeFromEnv() {
+  const char *mode = std::getenv("HFT_RUN_MODE");
+  if (mode != nullptr && std::strcmp(mode, RUN_MODE_CAPACITY) == 0)
+    return RunMode::Capacity;
+  if (mode != nullptr && std::strcmp(mode, RUN_MODE_BENCHMARK) == 0)
+    return RunMode::Benchmark;
+  return RunMode::Correctness;
+}
+
+// Fault the pages in now so the first probe doesn't pay for it.
+template <typename T> void Prefault(std::vector<T> &v, size_t n) {
+  v.resize(n);
+  v.clear();
+}
+
+} // namespace
 
 RunContext::RunContext()
-    : order_queue_(std::make_unique<MpscRingBuffer<Order, ORDER_QUEUE_CAPACITY>>()) {
-  const char *env_mode = std::getenv("HFT_RUN_MODE");
-  if (env_mode != nullptr && env_mode[0] != '\0')
-    run_mode_ = env_mode;
-
-  if (!IsBenchmarkMode())
-    max_queue_depth_ = PHASE1_MAX_QUEUE_DEPTH;
-
-  std::cout << "[Wrapper] Run mode: " << run_mode_;
-  if (!IsBenchmarkMode())
-    std::cout << " | queue breaker at " << max_queue_depth_;
-  std::cout << " (ring capacity " << ORDER_QUEUE_CAPACITY << ")\n";
+    : mode_(ModeFromEnv()),
+      breach_queue_depth_(EnvOr("HFT_MAX_QUEUE_DEPTH", DEFAULT_BENCHMARK_QUEUE_DEPTH)),
+      breach_process_ns_(EnvOr("HFT_MAX_PROCESS_NS", DEFAULT_BENCHMARK_PROCESS_NS)),
+      breach_debounce_(
+          static_cast<uint32_t>(EnvOr("HFT_BREACH_DEBOUNCE", DEFAULT_BREACH_DEBOUNCE))),
+      order_queue_(
+          std::make_unique<MpscRingBuffer<QueuedOrder, ORDER_QUEUE_CAPACITY>>()) {
+  if (mode_ != RunMode::Correctness) {
+    Prefault(input_ledger, BENCHMARK_RESERVE_ORDERS);
+    Prefault(latencies, BENCHMARK_RESERVE_ORDERS);
+    Prefault(ack_latencies, BENCHMARK_RESERVE_ORDERS);
+  } else {
+    input_ledger.reserve(4'000'000);
+  }
 }
 
-bool RunContext::IsBenchmarkMode() const {
-  return run_mode_ != nullptr &&
-         std::strcmp(run_mode_, RUN_MODE_BENCHMARK) == 0;
-}
-
-void RunContext::EnqueueOrder(Order order) {
-  orders_received_.store(true);
-  while (!order_queue_->try_enqueue(order)) {
+void RunContext::EnqueueOrder(const Order &order, uint64_t ingress_ns) {
+  const QueuedOrder item{order, ingress_ns};
+  while (!order_queue_->try_enqueue(item)) {
     if (shutdown_.load())
       return;
     std::this_thread::yield();
   }
-  if (dispatcher_waiting_.load(std::memory_order_acquire)) {
+  if (dispatcher_waiting_.load(std::memory_order_acquire))
     queue_cv_.notify_one();
+}
+
+bool RunContext::DequeueOrder(QueuedOrder &out, size_t &queue_depth) {
+  for (;;) {
+    if (shutdown_.load(std::memory_order_relaxed))
+      return false;
+
+    // Read before the dequeue attempt: orders enqueued before ingress closed
+    // are then guaranteed to be visible to it.
+    const bool closed = ingress_closed_.load(std::memory_order_acquire);
+    if (order_queue_->try_dequeue(out)) {
+      queue_depth = order_queue_->size() + 1;
+      return true;
+    }
+    if (closed)
+      return false;
+
+    // The producer does not take the lock, so a wake-up can be missed. The
+    // timeout bounds how long that costs.
+    std::unique_lock<std::mutex> lock(queue_mutex_);
+    dispatcher_waiting_.store(true);
+    queue_cv_.wait_for(lock, std::chrono::milliseconds(1), [this] {
+      return !order_queue_->empty() || ingress_closed_.load() || shutdown_.load();
+    });
+    dispatcher_waiting_.store(false);
   }
 }
 
-RunContext::DequeueResult RunContext::DequeueOrder() {
-  DequeueResult result;
-  Order order;
-
-  while (true) {
-    if (order_queue_->try_dequeue(order)) {
-      result.order = order;
-      result.queue_depth = order_queue_->size() + 1;
-      return result;
-    }
-
-    if ((ingress_closed_.load() || shutdown_.load()) && order_queue_->empty())
-      return result;
-
-    std::unique_lock<std::mutex> lock(queue_mutex_);
-    dispatcher_waiting_.store(true, std::memory_order_release);
-    queue_cv_.wait(lock, [this] {
-      return !order_queue_->empty() || ingress_closed_.load() ||
-             shutdown_.load();
-    });
-    dispatcher_waiting_.store(false, std::memory_order_release);
-  }
+void RunContext::WaitForIngressComplete() {
+  std::unique_lock<std::mutex> lock(queue_mutex_);
+  queue_cv_.wait(lock, [this] { return ingress_closed_.load(); });
 }
 
 void RunContext::SignalIngressComplete() {
+  std::lock_guard<std::mutex> lock(queue_mutex_);
   ingress_closed_.store(true);
-  ShutdownServerSocket();
   queue_cv_.notify_all();
 }
 
 void RunContext::SignalShutdown() {
+  std::lock_guard<std::mutex> lock(queue_mutex_);
   shutdown_.store(true);
   ingress_closed_.store(true);
-  ShutdownServerSocket();
   queue_cv_.notify_all();
 }
 
-void RunContext::SignalHealthBreach() {
-  health_breached_.store(true);
-  SignalShutdown();
-}
-
-bool RunContext::ShouldStopAccepting() const {
-  return ingress_closed_.load() || shutdown_.load();
-}
-
-void RunContext::OnClientConnected() { active_clients_.fetch_add(1); }
-
-void RunContext::OnClientDisconnected() {
-  active_clients_.fetch_sub(1);
-  // Benchmark runs multiple replay probes; only the poison pill ends the phase.
-  if (IsBenchmarkMode())
-    return;
-
-  const int remaining = active_clients_.load();
-  if (orders_received_.load() && remaining == 0) {
-    std::cout << "\n[Wrapper] All Bot Nodes have disconnected. Draining "
-                 "remaining queue...\n";
-    SignalIngressComplete();
-    if (server_fd_ >= 0)
-      close(server_fd_);
-  }
-}
-
-void RunContext::SetServerFd(int fd) { server_fd_ = fd; }
-
-void RunContext::ShutdownServerSocket() {
-  if (server_fd_ >= 0)
-    shutdown(server_fd_, SHUT_RDWR);
-}
-
 void RunContext::ResetForNextProbe() {
-  order_queue_ = std::make_unique<MpscRingBuffer<Order, ORDER_QUEUE_CAPACITY>>();
+  // Both threads have been joined. Drain in place instead of rebuilding 400 MB.
+  QueuedOrder discard;
+  while (order_queue_->try_dequeue(discard)) {
+  }
   ingress_closed_.store(false);
   shutdown_.store(false);
-  health_breached_.store(false);
-  active_clients_.store(0);
-  orders_received_.store(false);
   dispatcher_waiting_.store(false);
-  server_fd_ = -1;
   latencies.clear();
+  ack_latencies.clear();
   input_ledger.clear();
+  ++probe_id_;
 }

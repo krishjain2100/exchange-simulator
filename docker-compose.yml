@@ -1,94 +1,97 @@
-version: '3.8'
+# docker compose up --build        -> http://localhost:3000
+# More bot nodes:  FLEET_SHARDS=3 docker compose up --build --scale bot-node=3
+
+x-storage: &storage
+  REDIS_URL: redis://redis:6379
+  STORAGE_DRIVER: ${STORAGE_DRIVER:-}
+  S3_BUCKET_NAME: ${S3_BUCKET_NAME:-}
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
 
 services:
   redis:
-    image: redis:alpine
-    container_name: hft-redis
-    ports:
-      - "6379:6379"
-    networks:
-      - hft-network
-
-  gateway-backend:
-    image: node:20-bullseye
-    container_name: hft-gateway-backend
-    working_dir: /workspace/gateway/backend
+    image: redis:8-alpine
+    command: redis-server --appendonly yes
     volumes:
-      - .:/workspace
-    ports:
-      - "3000:3000"
-    environment:
-      - REDIS_URL=redis://redis:6379
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
-      - AWS_REGION=${AWS_REGION:-us-east-1}
-      - S3_BUCKET_NAME=${S3_BUCKET_NAME:-my-hackathon-submissions}
-    command: sh -c "npm install && node server.js"
-    depends_on:
-      - redis
-    networks:
-      - hft-network
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 15
+    restart: unless-stopped
+    networks: [hft-network]
 
-  bot-orchestrator:
-    image: node:20-bullseye
-    container_name: hft-bot-orchestrator
-    working_dir: /workspace/bot_node
-    volumes:
-      - .:/workspace
-    environment:
-      - REDIS_URL=redis://redis:6379
-      - BOT_FLEET_BINARY=/usr/local/bin/bot_fleet
-    command: sh -c "npm install && g++ -std=c++17 -O2 -pthread -I/workspace/core/include bot_fleet.cpp -o /usr/local/bin/bot_fleet && node bot_worker.js"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      - redis
-    networks:
-      - hft-network
+  # Builds the image the worker starts sandboxes from, then exits.
+  sandbox-image:
+    build: .
+    image: hft-sandbox
+    command: ["true"]
 
-  sandbox-worker:
-    build:
+  # Generates the Phase 2 order files (about 3.5 GB) on the first run.
+  order-files:
+    image: hft-worker
+    build: &worker-build
       context: .
       dockerfile: worker/Dockerfile
+    command: ["node", "/workspace/scripts/build_order_files.js"]
     volumes:
-      - .:/workspace
+      - ./data/levels:/workspace/data/levels
+
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    ports:
+      - "${GATEWAY_PORT:-3000}:3000"
+    environment:
+      <<: *storage
+    depends_on:
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [hft-network]
+
+  bot-node:
+    build:
+      context: .
+      dockerfile: bot_node/Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379
+      BOT_POOL: ${BOT_POOL:-default}
+    depends_on:
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [hft-network]
+
+  # Holds the Docker socket, which is root on the host. Run it on a machine that
+  # does nothing else, and never expose it.
+  sandbox-worker:
+    image: hft-worker
+    build: *worker-build
+    init: true
+    stop_grace_period: 30s
+    volumes:
+      - ./data/jobs:/workspace/data/jobs
+      - ./data/levels:/workspace/data/levels:ro
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      - REDIS_URL=redis://redis:6379
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
-      - AWS_REGION=${AWS_REGION:-us-east-1}
-      - S3_BUCKET_NAME=${S3_BUCKET_NAME:-my-hackathon-submissions}
-      - HOST_PROJECT_PATH=${HOST_PROJECT_PATH:-/Users/krishjain/Desktop/hackathon-platform}
-      - WORK_DIR=/workspace/run_env
-      - CORE_DIR=/workspace/core
-      - DOCKER_NET=hft-network
-      - BOT_REPLAY_BINARY=/usr/local/bin/bot_replay
-      - VERIFIER_BINARY=/usr/local/bin/verifier
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      <<: *storage
+      DOCKER_NET: hft-network
+      BOT_POOL: ${BOT_POOL:-default}
+      FLEET_BOTS: ${FLEET_BOTS:-1020}
+      FLEET_SHARDS: ${FLEET_SHARDS:-1}
+      WRAPPER_CPUSET: ${WRAPPER_CPUSET:-}
+      ENGINE_CPUSET: ${ENGINE_CPUSET:-}
     depends_on:
-      - redis
-    networks:
-      - hft-network
+      redis: { condition: service_healthy }
+      sandbox-image: { condition: service_completed_successfully }
+      order-files: { condition: service_completed_successfully }
+    restart: unless-stopped
+    networks: [hft-network]
 
-  gateway-frontend:
-    image: node:20-bullseye
-    container_name: hft-gateway-frontend
-    working_dir: /workspace/gateway/frontend
-    volumes:
-      - .:/workspace
-    ports:
-      - "5173:5173"
-    environment:
-      - VITE_API_URL=http://gateway-backend:3000
-    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
-    depends_on:
-      - gateway-backend
-    networks:
-      - hft-network
+volumes:
+  redis-data:
 
 networks:
   hft-network:
     name: hft-network
-    driver: bridge

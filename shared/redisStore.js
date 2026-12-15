@@ -1,4 +1,11 @@
-const TEAMS_SET = 'hackathon:teams';
+const { QUEUE } = require('./jobQueue');
+
+// Bump when a change makes old scores incomparable with new ones. Each version
+// has its own leaderboard; older ones stay in Redis untouched.
+// v2: engines run in their own process, and the score uses the capacity test.
+const SCORING_VERSION = 2;
+const TEAMS_SET = `hackathon:v${SCORING_VERSION}:teams`;
+const JOBS_LIST = 'hackathon:jobs';
 const JOB_SEQ_KEY = 'hackathon:job_seq';
 
 function jobKey(jobId) {
@@ -6,7 +13,7 @@ function jobKey(jobId) {
 }
 
 function teamBestKey(team) {
-    return `team_best:${team}`;
+    return `team_best:v${SCORING_VERSION}:${team}`;
 }
 
 async function readJson(client, key) {
@@ -32,15 +39,22 @@ async function getJob(client, jobId) {
     return readJson(client, jobKey(jobId));
 }
 
-async function trySetTeamBest(client, team, bestRun) {
-    const key = teamBestKey(team);
-    const current = await readJson(client, key);
-    if (current && current.score_metrics.final_score >= bestRun.score_metrics.final_score) {
-        return;
-    }
+// Compare and write in one step: two workers may finish runs for the same team.
+const SET_IF_BETTER = `
+local current = redis.call('GET', KEYS[1])
+if current and cjson.decode(current).score_metrics.final_score >= tonumber(ARGV[2]) then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('SADD', KEYS[2], ARGV[3])
+return 1`;
 
-    await writeJson(client, key, bestRun);
-    await client.sAdd(TEAMS_SET, team);
+async function trySetTeamBest(client, team, bestRun) {
+    const updated = await client.eval(SET_IF_BETTER, {
+        keys: [teamBestKey(team), TEAMS_SET],
+        arguments: [JSON.stringify(bestRun), String(bestRun.score_metrics.final_score), team],
+    });
+    return updated === 1;
 }
 
 async function fetchLeaderboard(client) {
@@ -51,12 +65,23 @@ async function fetchLeaderboard(client) {
     );
 }
 
+// The record must exist before a worker can see the job.
+async function submitJob(client, job) {
+    await client.multi()
+        .set(jobKey(job.job_id), JSON.stringify({ ...job, status: 'queued', created_at: Date.now() }))
+        .lPush(JOBS_LIST, job.job_id)
+        .lPush(QUEUE, JSON.stringify(job))
+        .exec();
+}
+
 async function nextJobId(client) {
     const seq = await client.incr(JOB_SEQ_KEY);
     return `job_${seq}`;
 }
 
 async function connectRedisWithRetry(client, { label = 'Redis', maxRetries = 3, delayMs = 5000 } = {}) {
+    // Without a listener node-redis turns any dropped connection into a crash.
+    client.on('error', (err) => console.error(`[${label}] Redis error:`, err.message));
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
             await client.connect();
@@ -82,6 +107,8 @@ module.exports = {
     patchJob,
     getJob,
     nextJobId,
+    submitJob,
+    JOBS_LIST,
     trySetTeamBest,
     fetchLeaderboard,
     connectRedisWithRetry,

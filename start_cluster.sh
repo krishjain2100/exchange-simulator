@@ -4,17 +4,14 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# This function guarantees that when you press Ctrl+C, it kills all 
-# background Node processes and shuts down the Redis container gracefully.
+# Ctrl+C stops every background service and the Redis container.
 cleanup() {
+    trap - SIGINT SIGTERM
     echo -e "\n[Cluster] Shutting down Local Infrastructure..."
-    echo "[Cluster] Stopping Redis..."
-    docker stop hft-redis > /dev/null 2>&1
-    
-    echo "[Cluster] Killing Node Microservices..."
-    # 2>/dev/null hides the termination warnings from the terminal
+    # Services first: the worker hands its job back to Redis on the way out.
     kill ${BACKEND_PID:-} ${FRONTEND_PID:-} ${WORKER_PID:-} ${BOT_PID:-} 2>/dev/null || true
-    
+    wait ${WORKER_PID:-} 2>/dev/null || true
+    docker stop hft-redis > /dev/null 2>&1 || true
     echo "[Cluster] Offline."
     exit 0
 }
@@ -48,10 +45,14 @@ echo "======================================="
 
 ensure_docker_running
 
+for dir in worker bot_node gateway/backend gateway/frontend; do
+    [ -d "$ROOT_DIR/$dir/node_modules" ] || (cd "$ROOT_DIR/$dir" && npm ci)
+done
+
 echo "[Cluster] Building sandbox image and native helpers..."
 docker build -t hft-sandbox "$ROOT_DIR" > /dev/null
-chmod +x "$ROOT_DIR/scripts/build_native.sh"
 "$ROOT_DIR/scripts/build_native.sh"
+node "$ROOT_DIR/scripts/build_order_files.js"
 
 # ==========================================
 # 2. Boot Redis (The Message Broker)
@@ -60,8 +61,10 @@ echo "[Cluster] 1/5 Booting Redis via Docker..."
 # Remove any stale Redis container from a previous run so reruns are idempotent.
 docker rm -f hft-redis > /dev/null 2>&1 || true
 # --rm removes the container when stopped, --name allows us to target it in cleanup
-docker run --rm -p 6379:6379 -d --name hft-redis redis > /dev/null 2>&1
-sleep 2 # Give Redis exactly 2 seconds to bind to port 6379
+# Bound to localhost: this Redis has no password.
+docker run --rm -p 127.0.0.1:6379:6379 -d --name hft-redis redis:8-alpine > /dev/null
+export REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379}"
+until docker exec hft-redis redis-cli ping > /dev/null 2>&1; do sleep 0.2; done
 
 # ==========================================
 # 3. Boot the Gateway Backend (Express API)

@@ -1,122 +1,90 @@
 #include "Artifacts.h"
 #include "Constants.h"
 #include "Hash.h"
-#include "RunContext.h"
-#include "Telemetry.h"
+#include "TradeLog.h"
 #include <algorithm>
-#include <cmath>
+#include <array>
 #include <cstdio>
-#include <cstring>
 #include <fstream>
 #include <iostream>
-#include <unistd.h>
+#include <vector>
+
+namespace {
+
+struct Percentiles {
+  uint64_t p50 = 0, p90 = 0, p99 = 0;
+};
+
+Percentiles Summarize(std::vector<uint64_t> &samples) {
+  if (samples.empty())
+    return {};
+  const auto at = [&](double q) {
+    const size_t idx =
+        std::min(samples.size() - 1,
+                 static_cast<size_t>(q * static_cast<double>(samples.size())));
+    std::nth_element(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(idx),
+                     samples.end());
+    return samples[idx];
+  };
+  return {at(0.50), at(0.90), at(0.99)};
+}
+
+template <typename T> bool WriteAll(FILE *file, const T *data, size_t count) {
+  return count == 0 || fwrite(data, sizeof(T), count, file) == count;
+}
+
+} // namespace
 
 namespace Artifacts {
 
-void WriteInputLedger(const std::vector<Order> &ledger) {
-  FILE *input_file = fopen("input_ledger.bin", "wb");
-  fwrite(ledger.data(), sizeof(Order), ledger.size(), input_file);
-  fclose(input_file);
+bool WriteMetrics(const std::string &path, const RunResult &result, RunContext &ctx) {
+  const Percentiles engine = Summarize(ctx.latencies);
+  const Percentiles ack = Summarize(ctx.ack_latencies);
+
+  std::ofstream file(path);
+  file << result.orders << "," << result.trades << "," << result.duration_ns << ","
+       << result.max_ops << "," << result.reason << "," << engine.p50 << ","
+       << engine.p90 << "," << engine.p99 << "," << ack.p50 << "," << ack.p90 << ","
+       << ack.p99 << "\n";
+  file.close();
+
+  std::cout << "[Wrapper] orders: " << result.orders << " | trades: " << result.trades
+            << " | max_ops: " << result.max_ops << " | reason: " << result.reason
+            << " | engine p50/p99: " << engine.p50 << "/" << engine.p99
+            << " ns | ack p50/p99: " << ack.p50 << "/" << ack.p99 << " ns\n";
+  return file.good();
 }
 
-void WriteVerificationPayload(ExchangeEngine *engine) {
-  FILE *payload_file = fopen("payload.bin", "wb");
+bool WriteVerification(EngineClient &engine, RunContext &ctx, RunResult &result) {
+  FILE *payload = fopen("payload.bin", "wb");
+  if (payload == nullptr)
+    return false;
 
-  for (int i = 1; i <= NUM_INSTRUMENTS; ++i) {
-    std::vector<Order> resting_for_inst = engine->GetRestingOrders(i);
-    uint64_t final_book_hash = HashSortedBook(resting_for_inst);
-
-    Telemetry::AppendTradeHash(i, final_book_hash);
-    auto hashes = Telemetry::GetTradeHashes(i);
-    uint64_t count = hashes.size();
-
-    fwrite(&count, sizeof(uint64_t), 1, payload_file);
-    if (count) fwrite(hashes.data(), sizeof(uint64_t), count, payload_file);
+  bool ok = true;
+  for (uint16_t i = 1; ok && i <= NUM_INSTRUMENTS; ++i) {
+    std::vector<Order> resting;
+    const auto status = engine.GetRestingOrders(i, ctx.input_ledger.size(),
+                                                CONTROL_TIMEOUT_NS, resting);
+    if (status != EngineClient::Status::Ok) {
+      result.engine_lost = true;
+      result.reason = status == EngineClient::Status::Timeout ? "sla_breach"
+                                                              : "protocol_violation";
+      ok = false;
+      break;
+    }
+    const uint64_t book_hash = HashSortedBook(resting);
+    const std::vector<uint64_t> &hashes = TradeLog::Hashes(i);
+    const uint64_t count = hashes.size() + 1;
+    ok = WriteAll(payload, &count, 1) && WriteAll(payload, hashes.data(), hashes.size()) &&
+         WriteAll(payload, &book_hash, 1);
   }
-  fclose(payload_file);
-}
+  ok = fclose(payload) == 0 && ok;
 
-void WriteThroughputMetrics(uint64_t orders_processed, uint64_t trades_executed,
-                            uint64_t processing_duration_ns, uint64_t max_ops,
-                            const char *shutdown_reason) {
-  std::ofstream throughput_file("phase1_throughput.txt");
-  throughput_file << orders_processed << "," << trades_executed << ","
-                  << processing_duration_ns << "," << max_ops << ","
-                  << shutdown_reason << ",0,0,0\n";
-  throughput_file.close();
-
-  std::cout << "[Wrapper] Throughput -> orders: " << orders_processed
-            << " | trades: " << trades_executed
-            << " | max_ops: " << max_ops
-            << " | shutdown: " << shutdown_reason << std::endl;
-}
-
-void WriteBenchmarkMetrics(uint64_t orders_processed, uint64_t trades_executed,
-                           uint64_t processing_duration_ns, uint64_t max_ops,
-                           const char *shutdown_reason,
-                           const std::vector<uint64_t> &latencies) {
-  uint64_t p50 = 0, p90 = 0, p99 = 0;
-  if (!latencies.empty()) {
-    std::vector<uint64_t> sorted = latencies;
-    std::sort(sorted.begin(), sorted.end());
-    auto quantile = [&](double q) -> uint64_t {
-      size_t n = sorted.size();
-      size_t idx = static_cast<size_t>(std::floor(q * static_cast<double>(n)));
-      if (idx >= n) idx = n - 1;
-      return sorted[idx];
-    };
-    p50 = quantile(0.50);
-    p90 = quantile(0.90);
-    p99 = quantile(0.99);
-  }
-
-  std::ofstream metrics_file("phase2_metrics.txt");
-  metrics_file << orders_processed << "," << trades_executed << ","
-               << processing_duration_ns << "," << max_ops << ","
-               << shutdown_reason << "," << p50 << "," << p90 << "," << p99
-               << "\n";
-  metrics_file.close();
-
-  std::cout << "[Wrapper] Throughput -> orders: " << orders_processed
-            << " | trades: " << trades_executed
-            << " | max_ops: " << max_ops
-            << " | shutdown: " << shutdown_reason << std::endl;
-  std::cout << "[Wrapper] Latency (ns) -> p50: " << p50 << " | p90: " << p90
-            << " | p99: " << p99 << std::endl;
-}
-
-void FinalizeProbe(uint64_t orders_processed, uint64_t trades_executed,
-                   uint64_t processing_duration_ns, uint64_t max_ops,
-                   const char *shutdown_reason,
-                   const std::vector<uint64_t> &latencies) {
-  WriteBenchmarkMetrics(orders_processed, trades_executed, processing_duration_ns,
-                        max_ops, shutdown_reason, latencies);
-  std::cout << "[Wrapper] Probe ready\n" << std::flush;
-}
-
-void FinalizeAndExit(ExchangeEngine *engine, RunContext &ctx,
-                     uint64_t processing_duration_ns, const char *shutdown_reason,
-                     uint64_t max_ops) {
-  const bool benchmark = ctx.IsBenchmarkMode();
-  const uint64_t trades_executed = Telemetry::GetTotalTradeCount();
-  const uint64_t orders_processed = benchmark ? ctx.latencies.size() : ctx.input_ledger.size();
-
-  std::cout << "[Wrapper] Swarm retreated. Flushing "
-            << (benchmark ? "benchmark metrics" : "verification artifacts")
-            << " to SSD...\n";
-
-  if (benchmark) {
-    WriteBenchmarkMetrics(orders_processed, trades_executed, processing_duration_ns,
-                          max_ops, shutdown_reason, ctx.latencies);
-  } else {
-    WriteThroughputMetrics(orders_processed, trades_executed, processing_duration_ns,
-                           max_ops, shutdown_reason);
-    WriteInputLedger(ctx.input_ledger);
-    WriteVerificationPayload(engine);
-  }
-
-  std::cout << "========================================\n";
-  _exit(0);
+  FILE *ledger = fopen("input_ledger.bin", "wb");
+  if (ledger == nullptr)
+    return false;
+  ok = WriteAll(ledger, ctx.input_ledger.data(), ctx.input_ledger.size()) && ok;
+  return fclose(ledger) == 0 && ok;
 }
 
 } // namespace Artifacts
