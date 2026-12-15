@@ -6,20 +6,10 @@
 
 namespace {
 
-uint64_t EnvOr(const char *name, uint64_t fallback) {
-  const char *raw = std::getenv(name);
-  if (raw == nullptr || raw[0] == '\0')
-    return fallback;
-  const uint64_t value = std::strtoull(raw, nullptr, 10);
-  return value > 0 ? value : fallback;
-}
-
 RunMode ModeFromEnv() {
   const char *mode = std::getenv("HFT_RUN_MODE");
   if (mode != nullptr && std::strcmp(mode, RUN_MODE_CAPACITY) == 0)
     return RunMode::Capacity;
-  if (mode != nullptr && std::strcmp(mode, RUN_MODE_BENCHMARK) == 0)
-    return RunMode::Benchmark;
   return RunMode::Correctness;
 }
 
@@ -33,24 +23,14 @@ template <typename T> void Prefault(std::vector<T> &v, size_t n) {
 
 RunContext::RunContext()
     : mode_(ModeFromEnv()),
-      breach_queue_depth_(EnvOr("HFT_MAX_QUEUE_DEPTH", DEFAULT_BENCHMARK_QUEUE_DEPTH)),
-      breach_process_ns_(EnvOr("HFT_MAX_PROCESS_NS", DEFAULT_BENCHMARK_PROCESS_NS)),
-      breach_debounce_(
-          static_cast<uint32_t>(EnvOr("HFT_BREACH_DEBOUNCE", DEFAULT_BREACH_DEBOUNCE))),
-      order_queue_(
-          std::make_unique<MpscRingBuffer<QueuedOrder, ORDER_QUEUE_CAPACITY>>()) {
-  if (mode_ != RunMode::Correctness) {
-    Prefault(input_ledger, BENCHMARK_RESERVE_ORDERS);
-    Prefault(latencies, BENCHMARK_RESERVE_ORDERS);
-    Prefault(ack_latencies, BENCHMARK_RESERVE_ORDERS);
-  } else {
-    input_ledger.reserve(4'000'000);
-  }
+      order_queue_(std::make_unique<MpscRingBuffer<Order, ORDER_QUEUE_CAPACITY>>()) {
+  Prefault(input_ledger, RESERVED_ORDERS);
+  if (mode_ == RunMode::Capacity)
+    Prefault(latencies, RESERVED_ORDERS);
 }
 
-void RunContext::EnqueueOrder(const Order &order, uint64_t ingress_ns) {
-  const QueuedOrder item{order, ingress_ns};
-  while (!order_queue_->try_enqueue(item)) {
+void RunContext::EnqueueOrder(const Order &order) {
+  while (!order_queue_->try_enqueue(order)) {
     if (shutdown_.load())
       return;
     std::this_thread::yield();
@@ -59,7 +39,7 @@ void RunContext::EnqueueOrder(const Order &order, uint64_t ingress_ns) {
     queue_cv_.notify_one();
 }
 
-bool RunContext::DequeueOrder(QueuedOrder &out, size_t &queue_depth) {
+bool RunContext::DequeueOrder(Order &out, size_t &queue_depth) {
   for (;;) {
     if (shutdown_.load(std::memory_order_relaxed))
       return false;
@@ -105,14 +85,13 @@ void RunContext::SignalShutdown() {
 
 void RunContext::ResetForNextProbe() {
   // Both threads have been joined. Drain in place instead of rebuilding 400 MB.
-  QueuedOrder discard;
+  Order discard;
   while (order_queue_->try_dequeue(discard)) {
   }
   ingress_closed_.store(false);
   shutdown_.store(false);
   dispatcher_waiting_.store(false);
   latencies.clear();
-  ack_latencies.clear();
   input_ledger.clear();
   ++probe_id_;
 }

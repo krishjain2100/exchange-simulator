@@ -132,19 +132,18 @@ private:
 
   // Consumes whole frames and leaves a partial one for the next read.
   void HandleCompleteFrames(std::vector<char> &pending) {
-    const uint64_t received_at_ns = MonotonicNowNs();
-    last_data_ns_ = received_at_ns;
+    last_data_ns_ = MonotonicNowNs();
     size_t offset = 0;
     for (; pending.size() - offset >= sizeof(Order); offset += sizeof(Order))
-      HandleFrame(pending.data() + offset, received_at_ns);
+      HandleFrame(pending.data() + offset);
     pending.erase(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(offset));
   }
 
-  void HandleFrame(const char *frame, uint64_t received_at_ns) {
+  void HandleFrame(const char *frame) {
     const ParsedMessage message = ParseOrderFrame(frame, sizeof(Order));
     switch (message.kind) {
     case ParsedMessage::Kind::Order:
-      ctx_.EnqueueOrder(message.order, received_at_ns);
+      ctx_.EnqueueOrder(message.order);
       break;
     case ParsedMessage::Kind::PoisonPill:
       HandlePoisonPill(message.order.sequence_id);

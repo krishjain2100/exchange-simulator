@@ -252,7 +252,7 @@ main {
 
 .runSummary {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) 320px minmax(0, 1.3fr) 112px;
+  grid-template-columns: minmax(0, 1.1fr) 280px minmax(0, 1.3fr) 112px;
   gap: 4px 20px;
   align-items: center;
   width: 100%;
@@ -304,7 +304,7 @@ main {
 
 .stages {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   margin: 0;
   padding: 0;
@@ -364,8 +364,8 @@ main {
 
 .detailGroups {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px 36px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 48px;
 }
 
 .detailGroup h3 {

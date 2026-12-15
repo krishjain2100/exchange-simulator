@@ -1,17 +1,13 @@
-const fs = require('fs');
-const path = require('path');
 const { sendPoisonPill } = require('./poisonPill');
 const { runChild } = require('../runChild');
 const { PlatformError } = require('../errors');
 const { BOT_REPLAY_BINARY, PROBE_FINISH_TIMEOUT_MS } = require('../config');
 
 // How many orders were delivered, or null if the replay failed. That is normal
-// when the wrapper stops an overloaded engine and hangs up.
-async function replay(sandbox, orderFile, modeArgs) {
+// when the wrapper ends a run early and hangs up.
+async function replay(sandbox, orderFile) {
     try {
-        const stdout = await runChild(BOT_REPLAY_BINARY, [
-            sandbox.host, sandbox.port, orderFile, ...modeArgs,
-        ]);
+        const stdout = await runChild(BOT_REPLAY_BINARY, [sandbox.host, sandbox.port, orderFile]);
         return Number(stdout.match(/Orders sent: (\d+)/)[1]);
     } catch {
         return null;
@@ -19,26 +15,18 @@ async function replay(sandbox, orderFile, modeArgs) {
 }
 
 // Sends one order file to the engine and returns what the wrapper measured.
-async function runProbe(sandbox, orderFile, modeArgs) {
+async function runProbe(sandbox, orderFile) {
     const { probeId, host, port } = sandbox;
-    const sent = await replay(sandbox, orderFile, modeArgs);
+    const sent = await replay(sandbox, orderFile);
 
     await sendPoisonPill({ host, port, probeId });
     if (!await sandbox.waitProbeFinished(PROBE_FINISH_TIMEOUT_MS)) {
+        if (sandbox.isWorkingThroughLoad()) {
+            throw new Error(`Engine is too slow: it did not process ${sent} orders within ${PROBE_FINISH_TIMEOUT_MS / 1000}s`);
+        }
         throw new PlatformError(`Probe ${probeId} did not finish: ${sandbox.wrapper.output.slice(-300)}`);
     }
     return { sent, metrics: sandbox.readMetrics() };
 }
 
-const verificationDir = (sandbox, name) => path.join(sandbox.resultsDir, 'to_verify', name);
-
-// Keeps what the verifier needs, because the next probe overwrites these files.
-function saveForVerification(sandbox, name) {
-    const dir = verificationDir(sandbox, name);
-    fs.mkdirSync(dir, { recursive: true });
-    for (const file of ['input_ledger.bin', 'payload.bin']) {
-        fs.renameSync(path.join(sandbox.resultsDir, file), path.join(dir, file));
-    }
-}
-
-module.exports = { runProbe, saveForVerification, verificationDir };
+module.exports = { runProbe };

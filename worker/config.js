@@ -1,5 +1,5 @@
 const path = require('path');
-const benchmark = require('../shared/benchmarkConfig');
+const capacity = require('../shared/capacityConfig');
 
 // Where scripts/build_native.sh puts its output.
 const BUILD_DIR = path.resolve(__dirname, '../build');
@@ -10,7 +10,7 @@ const intEnv = (name, fallback) => {
 };
 
 module.exports = {
-    ...benchmark,
+    ...capacity,
     WORK_DIR: path.resolve(__dirname, '../data/jobs'),
     BOT_REPLAY_BINARY: process.env.BOT_REPLAY_BINARY || path.join(BUILD_DIR, 'bot_replay'),
     VERIFIER_BINARY: process.env.VERIFIER_BINARY || path.join(BUILD_DIR, 'verifier'),

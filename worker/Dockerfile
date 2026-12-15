@@ -12,6 +12,6 @@ COPY worker/package*.json ./
 RUN npm ci --omit=dev
 COPY --from=native /src/build/ /workspace/build/
 COPY shared/ /workspace/shared/
-COPY scripts/build_order_files.js /workspace/scripts/
+COPY scripts/build_order_file.js /workspace/scripts/
 COPY worker/ ./
 CMD ["node", "worker.js"]

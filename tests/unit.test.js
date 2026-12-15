@@ -2,17 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseEngineCsv, computeScore } = require('../shared/jobMetrics');
 const { storageDriver } = require('../shared/storage');
-const { findSustainedLevel } = require('../worker/phases/levelSearch');
 const { summarizeRuns } = require('../worker/phases/capacity');
-const { failureReason } = require('../worker/phases/steadyLoad');
 const { compileErrorMessage } = require('../worker/sandbox/compile');
 const { translatePath } = require('../worker/sandbox/hostPaths');
 const { validateSubmission } = require('../gateway/backend/app');
 
 test('metrics parsing rejects malformed lines', () => {
-    assert.equal(parseEngineCsv('10,2,300,400,graceful,1,2,3,4,5,6\n').ack_p99, 6);
-    assert.equal(parseEngineCsv('10,2,300,400,graceful,1,2,3'), null);
-    assert.equal(parseEngineCsv('10,2,300,x,graceful,1,2,3,4,5,6'), null);
+    assert.equal(parseEngineCsv('10,2,300,graceful,1,2,3\n').p99, 3);
+    assert.equal(parseEngineCsv('10,2,300,graceful,1,2'), null);
+    assert.equal(parseEngineCsv('10,2,x,graceful,1,2,3'), null);
 });
 
 test('score rises with speed and falls with p99', () => {
@@ -28,55 +26,6 @@ test('disturbed capacity runs do not change the result', () => {
     assert.equal(summary.capacity_ops, 1000);
     assert.equal(summary.p99, 300);
     assert.equal(summary.spread_percent, 60);
-});
-
-// An engine that sustains every level up to `limit`.
-const sustainsUpTo = (limit) => async (level) => ({
-    level, passed: level <= limit, fail_reason: level <= limit ? null : 'health_breach_latency',
-});
-
-test('search finds the exact sustained level', async () => {
-    for (const limit of [1, 3, 4, 10, 18, 31, 32]) {
-        const { peak, failure } = await findSustainedLevel(sustainsUpTo(limit));
-        assert.equal(peak.level, limit);
-        assert.equal(failure === null, limit === 32);
-    }
-    assert.equal((await findSustainedLevel(sustainsUpTo(0))).peak, null);
-});
-
-test('a level needs two passes out of three', async () => {
-    const withAttemptsAt8 = (outcomes) => async (level, attempt) => ({
-        level, passed: level === 8 ? outcomes[attempt - 1] : level < 8, fail_reason: 'health_breach_latency',
-    });
-    const peakWith = async (outcomes) => (await findSustainedLevel(withAttemptsAt8(outcomes))).peak.level;
-    assert.equal(await peakWith([false, true, true]), 8);
-    assert.equal(await peakWith([true, false, true]), 8);
-    assert.equal(await peakWith([false, false, true]), 7);
-});
-
-test('a lucky pass at a failed level does not replace the sustained result', async () => {
-    const { peak } = await findSustainedLevel(async (level, attempt) => ({
-        level, id: `${level}x`, passed: level < 8 || (level === 8 && attempt === 1), fail_reason: 'x',
-    }));
-    assert.equal(peak.id, '7x');
-});
-
-test('search stops at once when the engine dies, keeping the last good level', async () => {
-    const tried = new Set();
-    const { peak } = await findSustainedLevel(async (level) => {
-        tried.add(level);
-        return { level, passed: level < 12, engineLost: level >= 12, fail_reason: 'sla_breach' };
-    });
-    assert.deepEqual([...tried], [4, 8, 12]);
-    assert.equal(peak.level, 8);
-});
-
-test('a level fails when load is short or orders go missing', () => {
-    const metrics = { shutdown_reason: 'graceful', orders_processed: 800000, trades_executed: 5 };
-    assert.equal(failureReason({ metrics, sent: 800000, targetOps: 80000 }), null);
-    assert.equal(failureReason({ metrics, sent: 800001, targetOps: 80000 }), 'orders_lost');
-    assert.equal(failureReason({ metrics, sent: 800000, targetOps: 160000 }), 'load_shortfall');
-    assert.equal(failureReason({ metrics, sent: null, targetOps: 80000 }), 'replay_error');
 });
 
 test('host paths resolve through the most specific mount', () => {

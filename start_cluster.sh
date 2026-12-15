@@ -52,7 +52,7 @@ done
 echo "[Cluster] Building sandbox image and native helpers..."
 docker build -t hft-sandbox "$ROOT_DIR" > /dev/null
 "$ROOT_DIR/scripts/build_native.sh"
-node "$ROOT_DIR/scripts/build_order_files.js"
+node "$ROOT_DIR/scripts/build_order_file.js"
 
 # ==========================================
 # 2. Boot Redis (The Message Broker)

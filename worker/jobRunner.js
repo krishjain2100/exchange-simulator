@@ -7,7 +7,6 @@ const { WORK_DIR } = require('./config');
 const { PlatformError } = require('./errors');
 const { measureCapacity } = require('./phases/capacity');
 const { checkCorrectness } = require('./phases/correctness');
-const { measureSustainedLoad } = require('./phases/steadyLoad');
 const { prepareJobDir, compileSubmission } = require('./sandbox/compile');
 const { Sandbox } = require('./sandbox/Sandbox');
 
@@ -44,15 +43,10 @@ async function judge(job, { client, storage }, jobDir) {
     const phase1_metrics = await withSandbox({ job_id, jobDir, mode: 'correctness' },
         (sandbox) => checkCorrectness(sandbox, context));
 
-    await setStatus('phase2_running (capacity)');
-    const capacity_metrics = await withSandbox({ job_id, jobDir, mode: 'capacity' }, measureCapacity);
-    await patchJob(client, job_id, { capacity_metrics });
-
     await setStatus('phase2_running');
-    const phase2_metrics = await withSandbox({ job_id, jobDir, mode: 'benchmark' },
-        (sandbox) => measureSustainedLoad(sandbox, context));
+    const capacity_metrics = await withSandbox({ job_id, jobDir, mode: 'capacity' }, measureCapacity);
 
-    return { score_metrics: computeScore(capacity_metrics), phase1_metrics, capacity_metrics, phase2_metrics };
+    return { score_metrics: computeScore(capacity_metrics), phase1_metrics, capacity_metrics };
 }
 
 // A submission that fails is a normal outcome and is recorded on the job.
@@ -64,7 +58,7 @@ async function processJob(job, { client, storage }) {
 
     await patchJob(client, job_id, {
         status: 'compiling', started_at: Date.now(),
-        error: null, failed_during: null, phase1_metrics: null, capacity_metrics: null, phase2_metrics: null,
+        error: null, failed_during: null, phase1_metrics: null, capacity_metrics: null,
     });
     try {
         const result = await judge(job, { client, storage }, jobDir);

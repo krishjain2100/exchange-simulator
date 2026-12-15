@@ -8,7 +8,7 @@
 // directory that is never mounted into the contestant container.
 namespace Artifacts {
 
-// orders,trades,duration_ns,max_ops,reason,p50,p90,p99,ack_p50,ack_p90,ack_p99
+// orders,trades,duration_ns,reason,p50,p90,p99
 bool WriteMetrics(const std::string &path, const RunResult &result, RunContext &ctx);
 
 // input_ledger.bin: every order in the sequence the engine saw it.

@@ -1,7 +1,7 @@
 // Written by Artifacts::WriteMetrics in the trusted wrapper.
 const FIELDS = [
-    'orders_processed', 'trades_executed', 'processing_duration_ns', 'max_ops', 'shutdown_reason',
-    'p50', 'p90', 'p99', 'ack_p50', 'ack_p90', 'ack_p99',
+    'orders_processed', 'trades_executed', 'processing_duration_ns', 'shutdown_reason',
+    'p50', 'p90', 'p99',
 ];
 
 function parseEngineCsv(raw) {

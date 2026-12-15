@@ -38,20 +38,17 @@ template <typename T> bool WriteAll(FILE *file, const T *data, size_t count) {
 namespace Artifacts {
 
 bool WriteMetrics(const std::string &path, const RunResult &result, RunContext &ctx) {
-  const Percentiles engine = Summarize(ctx.latencies);
-  const Percentiles ack = Summarize(ctx.ack_latencies);
+  const Percentiles latency = Summarize(ctx.latencies);
 
   std::ofstream file(path);
   file << result.orders << "," << result.trades << "," << result.duration_ns << ","
-       << result.max_ops << "," << result.reason << "," << engine.p50 << ","
-       << engine.p90 << "," << engine.p99 << "," << ack.p50 << "," << ack.p90 << ","
-       << ack.p99 << "\n";
+       << result.reason << "," << latency.p50 << "," << latency.p90 << "," << latency.p99
+       << "\n";
   file.close();
 
   std::cout << "[Wrapper] orders: " << result.orders << " | trades: " << result.trades
-            << " | max_ops: " << result.max_ops << " | reason: " << result.reason
-            << " | engine p50/p99: " << engine.p50 << "/" << engine.p99
-            << " ns | ack p50/p99: " << ack.p50 << "/" << ack.p99 << " ns\n";
+            << " | reason: " << result.reason << " | p50/p99: " << latency.p50 << "/"
+            << latency.p99 << " ns\n";
   return file.good();
 }
 

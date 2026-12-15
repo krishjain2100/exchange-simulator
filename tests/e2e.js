@@ -26,9 +26,9 @@ async function submit({ name, file, source }) {
     return res.job_id;
 }
 
-function describeScore({ score_metrics, capacity_metrics: capacity, phase2_metrics: sustained }) {
+function describeScore({ score_metrics, capacity_metrics: capacity }) {
     return `score ${score_metrics.final_score} | ${capacity.capacity_ops} orders/s (spread ${capacity.spread_percent}%)`
-        + ` | p99 ${capacity.p99} ns | sustained ${sustained.peak_multiplier}x`;
+        + ` | p99 ${capacity.p99} ns`;
 }
 
 async function main() {

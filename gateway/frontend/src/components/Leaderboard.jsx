@@ -1,8 +1,8 @@
 import { Fragment, useState } from 'react';
-import { formatLatency, formatLevel, formatNumber, formatPercent, formatRate } from '../format';
+import { formatLatency, formatNumber, formatPercent, formatRate } from '../format';
 import { RunDetails } from './RunDetails';
 
-const COLUMN_COUNT = 7;
+const COLUMN_COUNT = 6;
 
 function Entry({ entry, rank, topScore }) {
   const [open, setOpen] = useState(false);
@@ -22,7 +22,6 @@ function Entry({ entry, rank, topScore }) {
         <td>{formatRate(entry.capacity_metrics.capacity_ops)}</td>
         <td>{formatLatency(entry.capacity_metrics.p99)}</td>
         <td className="optional">{formatPercent(entry.capacity_metrics.spread_percent)}</td>
-        <td className="optional">{formatLevel(entry.phase2_metrics.peak_multiplier)}</td>
       </tr>
       {open && (
         <tr className="entryDetails">
@@ -51,7 +50,6 @@ export function Leaderboard({ entries }) {
                 <th scope="col">Orders</th>
                 <th scope="col">p99</th>
                 <th scope="col" className="optional">Run spread</th>
-                <th scope="col" className="optional">Steady load</th>
               </tr>
             </thead>
             <tbody>

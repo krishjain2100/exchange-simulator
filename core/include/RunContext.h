@@ -12,12 +12,6 @@
 enum class RunMode {
   Correctness, // one run, then exit
   Capacity,    // queue the whole load first, then run the engine flat out
-  Benchmark,   // paced load, stopped by the health checks
-};
-
-struct QueuedOrder {
-  Order order;
-  uint64_t ingress_ns; // when the order was read from the socket
 };
 
 // Shared runtime state between the network ingress and order-dispatch threads.
@@ -26,8 +20,8 @@ public:
   RunContext();
 
   // False once the run is over and nothing is left to process.
-  bool DequeueOrder(QueuedOrder &out, size_t &queue_depth);
-  void EnqueueOrder(const Order &order, uint64_t ingress_ns);
+  bool DequeueOrder(Order &out, size_t &queue_depth);
+  void EnqueueOrder(const Order &order);
 
   // All load has arrived; the dispatcher drains the queue first.
   void SignalIngressComplete();
@@ -39,9 +33,6 @@ public:
   void WaitForIngressComplete();
 
   RunMode Mode() const { return mode_; }
-  size_t BreachQueueDepth() const { return breach_queue_depth_; }
-  uint64_t BreachProcessNs() const { return breach_process_ns_; }
-  uint32_t BreachDebounce() const { return breach_debounce_; }
 
   // Probes are numbered from 1. A poison pill carries the probe it is meant to
   // end, so one that arrives late cannot end the next probe.
@@ -49,16 +40,12 @@ public:
   void ResetForNextProbe();
 
   std::vector<Order> input_ledger;
-  std::vector<uint64_t> latencies;     // ProcessOrder round trip
-  std::vector<uint64_t> ack_latencies; // socket read -> engine done
+  std::vector<uint64_t> latencies; // ProcessOrder round trip, capacity mode only
 
 private:
   RunMode mode_;
-  size_t breach_queue_depth_;
-  uint64_t breach_process_ns_;
-  uint32_t breach_debounce_;
   uint64_t probe_id_{1};
-  std::unique_ptr<MpscRingBuffer<QueuedOrder, ORDER_QUEUE_CAPACITY>> order_queue_;
+  std::unique_ptr<MpscRingBuffer<Order, ORDER_QUEUE_CAPACITY>> order_queue_;
   std::mutex queue_mutex_;
   std::condition_variable queue_cv_;
   std::atomic<bool> ingress_closed_{false};

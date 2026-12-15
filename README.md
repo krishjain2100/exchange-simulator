@@ -7,7 +7,7 @@ A judge for C++ matching engines. Upload a `.cpp` file; the platform checks that
 
 ## Run it
 
-You need Docker. The first start also generates about 3.5 GB of order files.
+You need Docker. The first start also generates a 96 MB order file.
 
 ```bash
 docker compose up --build      # http://localhost:3000
@@ -29,7 +29,7 @@ Implement [`ExchangeEngine`](core/include/ExchangeEngine.h) and define `CreateEn
 
 Orders arrive one at a time: the next one is sent only after `ProcessOrder()` returns.
 
-The [examples](examples/) go from naive to fast. L1 is too slow to finish the correctness phase.
+The [examples](examples/) go from naive to fast. L1 is rejected: it breaks price ties by `sequence_id` instead of arrival order.
 
 ## Test
 
@@ -45,11 +45,11 @@ After editing `docs/architecture.md`, run `./scripts/build_docs.sh` to update th
 | Path | Contents |
 |---|---|
 | `core/` | C++ that runs in the sandbox: the trusted wrapper (`src`), the engine runtime (`engine`) and shared headers (`include`) |
-| `native/` | C++ tools that run outside it: bot fleet, order replay, verifier, order file generator |
+| `native/` | C++ tools that run outside it: bot fleet, order replay, verifier, order generator |
 | `worker/` | Job runner, with `phases/`, `sandbox/` and `load/` |
 | `bot_node/` | Starts the bot fleet on request |
 | `gateway/` | API and web page |
-| `shared/` | Queue, storage, scoring and benchmark settings |
+| `shared/` | Queue, storage, scoring and capacity settings |
 | `examples/` | Sample engines |
 | `tests/` | Tests, including hostile engines |
 | `data/`, `build/` | Generated; not in git |

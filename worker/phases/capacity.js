@@ -25,7 +25,7 @@ function summarizeRuns(runs) {
 }
 
 async function runOnce(sandbox) {
-    const { sent, metrics } = await runProbe(sandbox, CAPACITY_FILE, ['--sequential']);
+    const { sent, metrics } = await runProbe(sandbox, CAPACITY_FILE);
     if (metrics.shutdown_reason !== 'graceful') {
         throw new Error(await sandbox.describeFailure(metrics.shutdown_reason));
     }

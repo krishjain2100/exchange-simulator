@@ -5,7 +5,6 @@ const orDash = (format) => (value) => (value == null ? MISSING : format(value));
 
 export const formatNumber = orDash((value) => value.toLocaleString());
 export const formatPercent = orDash((value) => `${value}%`);
-export const formatLevel = orDash((value) => `${value}×`);
 
 export const formatRate = orDash((ops) => (
   ops >= 1_000_000 ? `${(ops / 1_000_000).toFixed(2)}M/s` : `${Math.round(ops / 1000)}k/s`

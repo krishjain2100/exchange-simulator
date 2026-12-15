@@ -1,13 +1,10 @@
-export const STAGES = ['Compile', 'Correctness', 'Capacity', 'Steady load'];
+export const STAGES = ['Compile', 'Correctness', 'Capacity'];
 
-// Maps a worker status, such as "phase2_running (8x - attempt 1)", to an index in STAGES.
-function stageIndex(status = '') {
-  if (status === 'compiling') return 0;
-  if (status === 'phase1_running') return 1;
-  if (status === 'phase2_running (capacity)') return 2;
-  if (status.startsWith('phase2_running')) return 3;
-  return -1;
-}
+// The worker status for each stage.
+const STATUSES = ['compiling', 'phase1_running', 'phase2_running'];
+
+// Index into STAGES, or -1 if the job is not in one.
+const stageIndex = (status) => STATUSES.indexOf(status);
 
 export function isFinished(job) {
   return job.status === 'passed' || job.status === 'failed';
@@ -30,7 +27,5 @@ export function stageStates(job) {
 }
 
 export function describeProgress(job) {
-  const level = job.status.match(/\((\d+)x - attempt (\d+)\)/);
-  if (level) return `Steady load at ${level[1]}×, attempt ${level[2]}`;
-  return ['Compiling', 'Checking correctness', 'Measuring capacity', 'Starting steady load'][stageIndex(job.status)];
+  return ['Compiling', 'Checking correctness', 'Measuring capacity'][stageIndex(job.status)];
 }

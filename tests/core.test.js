@@ -69,7 +69,7 @@ async function startRun(t, engineSource, mode) {
     const id = nextPort++;
     const dir = fs.mkdtempSync(path.join(TMP, 'run-'));
     const engineDir = fs.mkdtempSync(path.join(TMP, 'eng-'));
-    const env = { ...process.env, HFT_CHANNEL: `/hft_t${process.pid}_${id}`, HFT_PORT: String(id), HFT_RUN_MODE: mode, HFT_MAX_PROCESS_NS: '1000000000', HFT_MAX_QUEUE_DEPTH: '10000000' };
+    const env = { ...process.env, HFT_CHANNEL: `/hft_t${process.pid}_${id}`, HFT_PORT: String(id), HFT_RUN_MODE: mode };
     const engineBinary = buildEngine(engineSource);
     const wrapper = spawn(WRAPPER, [], { cwd: dir, env });
     const run = { dir, port: id, log: '', exited: false };
@@ -148,7 +148,7 @@ test('the verifier rejects empty and incomplete order logs', async (t) => {
 });
 
 test('a late poison pill cannot end or overwrite another probe', async (t) => {
-    const run = await startRun(t, 'examples/L4.cpp', 'benchmark');
+    const run = await startRun(t, 'examples/L4.cpp', 'capacity');
     const metrics = (n) => parseEngineCsv(fs.readFileSync(path.join(run.dir, `probe_${n}_metrics.txt`), 'utf8'));
 
     await run.waitFor('Probe 1 listening');
@@ -164,7 +164,7 @@ test('a late poison pill cannot end or overwrite another probe', async (t) => {
 
     assert.equal(metrics(1).orders_processed, randomFlow(5000).length);
     assert.equal(metrics(2).orders_processed, randomFlow(3000).length);
-    assert.ok(metrics(2).ack_p99 >= metrics(2).p50);
+    assert.ok(metrics(2).p99 >= metrics(2).p50);
     await runChild(VERIFIER, [run.dir, randomFlow(3000).length]);
 });
 

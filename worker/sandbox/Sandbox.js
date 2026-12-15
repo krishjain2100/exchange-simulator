@@ -76,9 +76,6 @@ class Sandbox {
             '--ipc', 'shareable',
             ...resourceLimits(config.WRAPPER_CPUS, config.WRAPPER_MEMORY_MB, config.WRAPPER_CPUSET),
             '-e', `HFT_RUN_MODE=${this.mode}`,
-            '-e', `HFT_MAX_QUEUE_DEPTH=${config.BENCHMARK_FAILURE_QUEUE_DEPTH}`,
-            '-e', `HFT_MAX_PROCESS_NS=${config.BENCHMARK_FAILURE_PROCESS_TIME_NS}`,
-            '-e', `HFT_BREACH_DEBOUNCE=${config.BENCHMARK_FAILURE_DEBOUNCE}`,
             '-v', `${await toHostPath(this.resultsDir)}:/results`,
             '-w', '/results',
             config.SANDBOX_IMAGE, '/opt/hft/wrapper',
@@ -133,6 +130,11 @@ class Sandbox {
 
     hasProbeEnded() {
         return this.hasLogged(`[Wrapper] Probe ${this.probeId} finished`) || this.wrapper.exit !== null;
+    }
+
+    // The whole load has arrived and the engine is still busy with it.
+    isWorkingThroughLoad() {
+        return this.hasLogged(`[Wrapper] Load complete for probe ${this.probeId}\n`) && !this.hasProbeEnded();
     }
 
     waitProbeFinished(timeoutMs) {
