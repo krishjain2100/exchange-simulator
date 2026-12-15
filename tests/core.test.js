@@ -44,6 +44,7 @@ function order({ seq, price, qty = 0, client = 1, inst = 1, side = 1, type = 'li
 }
 
 // Random but reproducible flow with crossings, cancels, duplicates and self-trades.
+// Some orders arrive ahead of a lower sequence id, as they do from parallel bots.
 function randomFlow(n, startSeq = 1) {
     let state = 12345;
     const rand = (k) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % k; };
@@ -61,6 +62,7 @@ function randomFlow(n, startSeq = 1) {
         else out.push(order({ ...common, seq, price: 1000 + rand(40), qty: 1 + rand(50) }));
         if (roll === 99) out.push(out.at(-1));
     }
+    for (let i = 0; i + 1 < out.length; i += 5) [out[i], out[i + 1]] = [out[i + 1], out[i]];
     return out;
 }
 

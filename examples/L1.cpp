@@ -35,9 +35,7 @@ private:
     uint32_t qty_to_check = incoming.quantity;
 
     if (incoming.side == Side::BUY) {
-      std::sort(asks.begin(), asks.end(), [](const Order &a, const Order &b) {
-        if (a.price == b.price)
-          return a.sequence_id < b.sequence_id;
+      std::stable_sort(asks.begin(), asks.end(), [](const Order &a, const Order &b) {
         return a.price < b.price;
       });
 
@@ -53,9 +51,7 @@ private:
         qty_to_check = (qty_to_check > ask.quantity) ? (qty_to_check - ask.quantity) : 0;
       }
     } else {
-      std::sort(bids.begin(), bids.end(), [](const Order &a, const Order &b) {
-        if (a.price == b.price)
-          return a.sequence_id < b.sequence_id;
+      std::stable_sort(bids.begin(), bids.end(), [](const Order &a, const Order &b) {
         return a.price > b.price;
       });
 
@@ -108,10 +104,8 @@ public:
 
     if (current.side == Side::BUY) {
       // Must re-sort every time because std::vector doesn't auto-sort like
-      // std::map
-      std::sort(asks.begin(), asks.end(), [](const Order &a, const Order &b) {
-        if (a.price == b.price)
-          return a.sequence_id < b.sequence_id; // Price-Time
+      // std::map. A stable sort keeps equal prices in arrival order.
+      std::stable_sort(asks.begin(), asks.end(), [](const Order &a, const Order &b) {
         return a.price < b.price;               // Lowest ask first
       });
 
@@ -144,9 +138,7 @@ public:
       }
 
     } else if (current.side == Side::SELL) {
-      std::sort(bids.begin(), bids.end(), [](const Order &a, const Order &b) {
-        if (a.price == b.price)
-          return a.sequence_id < b.sequence_id;
+      std::stable_sort(bids.begin(), bids.end(), [](const Order &a, const Order &b) {
         return a.price > b.price; // Highest bid first
       });
 

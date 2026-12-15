@@ -21,7 +21,7 @@ For development, `./start_cluster.sh` runs the services directly, with a hot-rel
 
 Implement [`ExchangeEngine`](core/include/ExchangeEngine.h) and define `CreateEngine()`.
 
-- Match on price, then arrival order.
+- Match on price, then arrival order. Orders don't always arrive in `sequence_id` order.
 - A cancel carries the target's `sequence_id` in its `price` field.
 - Reject an order that would trade against the same `client_id`.
 - Drop an order whose `sequence_id` was already seen.
@@ -29,7 +29,7 @@ Implement [`ExchangeEngine`](core/include/ExchangeEngine.h) and define `CreateEn
 
 Orders arrive one at a time: the next one is sent only after `ProcessOrder()` returns.
 
-The [examples](examples/) go from naive to fast. L1 is rejected: it breaks price ties by `sequence_id` instead of arrival order.
+The [examples](examples/) go from naive to fast. L1 is correct but too slow to finish the capacity phase.
 
 ## Test
 
