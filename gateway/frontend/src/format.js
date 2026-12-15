@@ -39,7 +39,7 @@ const FIELD_FORMATS = {
   peak_multiplier: (value) => `${value}×`,
   spread_percent: (value) => `${value}%`,
   processing_duration_ns: formatDurationFromNs,
-  max_ops: (value) => `${formatNumber(value)} ops/s`,
+  max_ops: (value) => `${Math.round(value / 1000)}k ops/s`,
   capacity_ops: (value) => `${(value / 1_000_000).toFixed(2)}M ops/s`,
   p50: (value) => `${formatNumber(value)} ns`,
   p90: (value) => `${formatNumber(value)} ns`,
