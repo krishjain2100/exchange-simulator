@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const createLogger = require('../shared/logger');
 const { computeScore } = require('../shared/jobMetrics');
-const { patchJob, trySetTeamBest } = require('../shared/redisStore');
+const { getJob, patchJob, trySetTeamBest } = require('../shared/redisStore');
 const { WORK_DIR } = require('./config');
 const { PlatformError } = require('./errors');
 const { measureCapacity } = require('./phases/capacity');
@@ -64,7 +64,7 @@ async function processJob(job, { client, storage }) {
 
     await patchJob(client, job_id, {
         status: 'compiling', started_at: Date.now(),
-        error: null, phase1_metrics: null, capacity_metrics: null, phase2_metrics: null,
+        error: null, failed_during: null, phase1_metrics: null, capacity_metrics: null, phase2_metrics: null,
     });
     try {
         const result = await judge(job, { client, storage }, jobDir);
@@ -74,8 +74,9 @@ async function processJob(job, { client, storage }) {
     } catch (err) {
         if (err instanceof PlatformError) throw err;
         log.info(`${job_id} failed: ${err.message}`);
+        const { status: failed_during } = await getJob(client, job_id);
         await patchJob(client, job_id, {
-            status: 'failed', finished_at: Date.now(), error: err.message.slice(0, 2000),
+            status: 'failed', failed_during, finished_at: Date.now(), error: err.message.slice(0, 2000),
         });
     } finally {
         fs.rmSync(jobDir, { recursive: true, force: true });

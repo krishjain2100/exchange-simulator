@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 
 const POLL_MS = 3000;
 
+// Keeps the last good `data` when a request fails. `data` is null until the first one succeeds.
 export function usePolling(url) {
-  const [data, setData] = useState([]);
+  const [state, setState] = useState({ data: null, failed: false });
 
   useEffect(() => {
     let active = true;
@@ -11,10 +12,11 @@ export function usePolling(url) {
       try {
         const response = await fetch(url);
         if (!response.ok) throw new Error(`${url} returned ${response.status}`);
-        const next = await response.json();
-        if (active) setData(next);
+        const data = await response.json();
+        if (active) setState({ data, failed: false });
       } catch (err) {
         console.error(err);
+        if (active) setState((previous) => ({ ...previous, failed: true }));
       }
     };
     load();
@@ -25,5 +27,5 @@ export function usePolling(url) {
     };
   }, [url]);
 
-  return data;
+  return state;
 }
