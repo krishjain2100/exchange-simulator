@@ -1,9 +1,9 @@
 #pragma once
 // Shared-memory channel between the trusted wrapper and the contestant engine.
 //
-// The two sides run in separate processes (and separate containers). The wrapper
-// sends one request at a time; the engine answers with zero or more messages
-// followed by a DONE that echoes the request id.
+// The two sides run in separate processes (and separate containers). Requests are
+// numbered from 1 and answered in order: zero or more messages, then a DONE that
+// echoes the request id. Up to kMaxOutstanding requests may be waiting at once.
 //
 // The contestant can write anything, anywhere in this mapping. The wrapper must
 // therefore keep its own state in private memory and validate all it reads.
@@ -18,6 +18,9 @@
 namespace Channel {
 
 constexpr const char *kDefaultName = "/hft_channel";
+// Enough that the engine never waits for the wrapper, few enough that reading
+// ahead is of little use. A power of two.
+constexpr size_t kMaxOutstanding = 4;
 constexpr size_t kSlots = 1 << 14;
 constexpr size_t kSlotMask = kSlots - 1;
 
@@ -47,10 +50,12 @@ struct alignas(64) Request {
 static_assert(sizeof(Request) == 64, "Request must be one cache line");
 
 struct Layout {
-  Request request;                          // wrapper writes
+  Request requests[kMaxOutstanding];        // wrapper writes
   alignas(64) std::atomic<uint64_t> head;   // wrapper writes: messages consumed
   alignas(64) std::atomic<uint64_t> tail;   // engine writes: messages published
   alignas(64) Message slots[kSlots];        // engine writes
+
+  Request &RequestSlot(uint64_t id) { return requests[id & (kMaxOutstanding - 1)]; }
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free,

@@ -1,10 +1,12 @@
-import { formatDuration, formatLatency, formatNumber, formatPercent, formatRate } from '../format';
+import { formatLatency, formatNumber, formatPercent, formatRate } from '../format';
 
 function Group({ title, note, rows }) {
   return (
     <div className="detailGroup">
-      <h3>{title}</h3>
-      <p>{note}</p>
+      <div>
+        <h3>{title}</h3>
+        <p>{note}</p>
+      </div>
       <dl>
         {rows.map(([label, value]) => (
           <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
@@ -24,23 +26,23 @@ export function RunDetails({ run, jobId }) {
         {correctness && (
           <Group
             title="Correctness"
-            note="Every trade checked against a reference engine."
+            note="Every trade must match a reference engine."
             rows={[
               ['Orders', formatNumber(correctness.orders_processed)],
               ['Trades', formatNumber(correctness.trades_executed)],
-              ['Run time', formatDuration(correctness.processing_duration_ns / 1_000_000)],
             ]}
           />
         )}
         {capacity && (
           <Group
             title="Capacity"
-            note="Flat out, best of five runs. This sets the score."
+            note="Flat out. The best run sets the score."
             rows={[
               ['Orders', formatRate(capacity.capacity_ops)],
-              ['p50 latency', formatLatency(capacity.p50)],
-              ['p90 latency', formatLatency(capacity.p90)],
-              ['p99 latency', formatLatency(capacity.p99)],
+              ['p50', formatLatency(capacity.p50)],
+              ['p90', formatLatency(capacity.p90)],
+              ['p99', formatLatency(capacity.p99)],
+              ['Runs', formatNumber(capacity.runs)],
               ['Run spread', formatPercent(capacity.spread_percent)],
             ]}
           />

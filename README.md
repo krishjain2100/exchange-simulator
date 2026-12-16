@@ -7,7 +7,7 @@ A judge for C++ matching engines. Upload a `.cpp` file; the platform checks that
 
 ## Run it
 
-You need Docker. The first start also generates a 96 MB order file.
+You need Docker.
 
 ```bash
 docker compose up --build      # http://localhost:3000
@@ -27,15 +27,16 @@ Implement [`ExchangeEngine`](core/include/ExchangeEngine.h) and define `CreateEn
 - Drop an order whose `sequence_id` was already seen.
 - Call `Telemetry::ReportTrade()` for every fill, inside `ProcessOrder()`.
 
-Orders arrive one at a time: the next one is sent only after `ProcessOrder()` returns.
+`ProcessOrder()` is called for one order at a time. Prices stay below 65,536.
 
-The [examples](examples/) go from naive to fast. L1 is correct but too slow to finish the capacity phase.
+The [examples](examples/) go from naive to fast. L1 is correct but too slow to finish the capacity phase; L5 is close to the fastest the judge can measure.
 
 ## Test
 
 ```bash
 ./scripts/test.sh        # unit and native integration tests
 node tests/e2e.js        # against a running stack; includes cheating engines
+node scripts/measure_capacity.js 5 examples/L4.cpp examples/L5.cpp   # how repeatable are scores?
 ```
 
 After editing `docs/architecture.md`, run `./scripts/build_docs.sh` to update the PDF.
@@ -45,11 +46,11 @@ After editing `docs/architecture.md`, run `./scripts/build_docs.sh` to update th
 | Path | Contents |
 |---|---|
 | `core/` | C++ that runs in the sandbox: the trusted wrapper (`src`), the engine runtime (`engine`) and shared headers (`include`) |
-| `native/` | C++ tools that run outside it: bot fleet, order replay, verifier, order generator |
+| `native/` | C++ tools that run outside it: bot fleet, capacity load, verifier |
 | `worker/` | Job runner, with `phases/`, `sandbox/` and `load/` |
 | `bot_node/` | Starts the bot fleet on request |
 | `gateway/` | API and web page |
-| `shared/` | Queue, storage, scoring and capacity settings |
+| `shared/` | Queue, storage and scoring |
 | `examples/` | Sample engines |
 | `tests/` | Tests, including hostile engines |
 | `data/`, `build/` | Generated; not in git |

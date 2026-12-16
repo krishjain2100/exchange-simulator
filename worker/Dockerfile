@@ -3,7 +3,7 @@ WORKDIR /src
 COPY core/ core/
 COPY native/ native/
 COPY scripts/build_native.sh scripts/
-RUN scripts/build_native.sh bot_replay verifier generate_orders
+RUN scripts/build_native.sh capacity_load verifier
 
 FROM node:22-bookworm-slim
 COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
@@ -12,6 +12,5 @@ COPY worker/package*.json ./
 RUN npm ci --omit=dev
 COPY --from=native /src/build/ /workspace/build/
 COPY shared/ /workspace/shared/
-COPY scripts/build_order_file.js /workspace/scripts/
 COPY worker/ ./
 CMD ["node", "worker.js"]

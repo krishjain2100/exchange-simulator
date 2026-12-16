@@ -28,16 +28,6 @@ services:
     image: hft-sandbox
     command: ["true"]
 
-  # Generates the Phase 2 order file (96 MB) on the first run.
-  order-file:
-    image: hft-worker
-    build: &worker-build
-      context: .
-      dockerfile: worker/Dockerfile
-    command: ["node", "/workspace/scripts/build_order_file.js"]
-    volumes:
-      - ./data/orders:/workspace/data/orders
-
   gateway:
     build:
       context: .
@@ -67,12 +57,13 @@ services:
   # does nothing else, and never expose it.
   sandbox-worker:
     image: hft-worker
-    build: *worker-build
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
     init: true
     stop_grace_period: 30s
     volumes:
       - ./data/jobs:/workspace/data/jobs
-      - ./data/orders:/workspace/data/orders:ro
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       <<: *storage
@@ -85,7 +76,6 @@ services:
     depends_on:
       redis: { condition: service_healthy }
       sandbox-image: { condition: service_completed_successfully }
-      order-file: { condition: service_completed_successfully }
     restart: unless-stopped
     networks: [hft-network]
 

@@ -1,12 +1,14 @@
+// Phase 1: does the engine match orders correctly?
 const { patchJob } = require('../../shared/redisStore');
+const { PHASE1_DRAIN_TIMEOUT_MS } = require('../config');
 const { PlatformError } = require('../errors');
 const { runFleet } = require('../load/botFleet');
 const { sendPoisonPill } = require('../load/poisonPill');
+const { Sandbox } = require('../sandbox/Sandbox');
 const { verify } = require('../verify');
-const { PHASE1_DRAIN_TIMEOUT_MS } = require('../config');
 
-// Phase 1: does the engine match orders correctly?
-async function checkCorrectness(sandbox, { client, job_id }) {
+// Returns the number of orders sent, or null if the engine failed under them.
+async function sendBotOrders(sandbox, { client, job_id }) {
     const { host, port, probeId } = sandbox;
     const sent = await runFleet(client, { job_id, host, port, hasEnded: () => sandbox.hasProbeEnded() });
     if (sent !== null) await sendPoisonPill({ host, port, probeId });
@@ -14,17 +16,25 @@ async function checkCorrectness(sandbox, { client, job_id }) {
     if (!await sandbox.waitProbeFinished(PHASE1_DRAIN_TIMEOUT_MS)) {
         throw new Error(`Engine did not work through the Phase 1 backlog within ${PHASE1_DRAIN_TIMEOUT_MS / 1000}s`);
     }
-    const metrics = sandbox.readMetrics();
-    await patchJob(client, job_id, { phase1_metrics: metrics });
+    return sent;
+}
 
-    if (metrics.shutdown_reason !== 'graceful') {
-        throw new Error(await sandbox.describeFailure(metrics.shutdown_reason));
-    }
-    if (metrics.orders_processed !== sent) {
-        throw new PlatformError(`Bots sent ${sent} orders but ${metrics.orders_processed} arrived`);
-    }
-    await verify(sandbox.resultsDir, sent, 'Wrong results');
-    return metrics;
+async function checkCorrectness({ job_id, jobDir, client }) {
+    return Sandbox.use({ job_id, jobDir, mode: 'correctness' }, async (sandbox) => {
+        const sent = await sendBotOrders(sandbox, { client, job_id });
+        const metrics = sandbox.readMetrics();
+        const { orders_processed, trades_executed } = metrics;
+        const phase1_metrics = { orders_processed, trades_executed };
+        // Saved now, so a failed run still shows them.
+        await patchJob(client, job_id, { phase1_metrics });
+
+        await sandbox.assertFinishedCleanly(metrics);
+        if (orders_processed !== sent) {
+            throw new PlatformError(`Bots sent ${sent} orders but ${orders_processed} arrived`);
+        }
+        await verify(sandbox.resultsDir, sent, 'Wrong results');
+        return phase1_metrics;
+    });
 }
 
 module.exports = { checkCorrectness };

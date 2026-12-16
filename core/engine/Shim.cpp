@@ -79,11 +79,11 @@ int main() {
   Done(0);
 
   const pid_t parent = getppid();
-  uint64_t last_id = 0;
+  uint64_t id = 1;
   uint32_t spins = 0;
   for (;;) {
-    const uint64_t id = g_channel->request.id.load(std::memory_order_acquire);
-    if (id == last_id) {
+    const Channel::Request &request = g_channel->RequestSlot(id);
+    if (request.id.load(std::memory_order_acquire) != id) {
       Channel::CpuRelax();
       if (++spins >= 64 * 1024) {
         spins = 0;
@@ -93,12 +93,12 @@ int main() {
       }
       continue;
     }
-    last_id = id;
     spins = 0;
+    __builtin_prefetch(&g_channel->RequestSlot(id + 1));
 
-    switch (g_channel->request.command) {
+    switch (request.command) {
     case Command::ProcessOrder: {
-      const Order order = g_channel->request.order;
+      const Order order = request.order;
       engine->ProcessOrder(order);
       break;
     }
@@ -107,7 +107,7 @@ int main() {
       break;
     case Command::GetRestingOrders:
       for (const Order &o : engine->GetRestingOrders(
-               static_cast<uint16_t>(g_channel->request.instrument)))
+               static_cast<uint16_t>(request.instrument)))
         Push({o.sequence_id, o.price,
               static_cast<uint64_t>(o.client_id) << 32 |
                   static_cast<uint64_t>(o.side) << 8 | static_cast<uint64_t>(o.type),
@@ -117,5 +117,6 @@ int main() {
       return 0;
     }
     Done(id);
+    ++id;
   }
 }

@@ -1,8 +1,8 @@
 // End-to-end check against a running stack:
 //   node tests/e2e.js [http://localhost:3000] [only-this-case]
 // Submits good and hostile engines and checks each verdict. Takes a while.
-const fs = require('fs');
 const path = require('path');
+const { readSubmission } = require('./submissions');
 
 const BASE = process.argv[2] || 'http://localhost:3000';
 const ROOT = path.resolve(__dirname, '..');
@@ -13,6 +13,7 @@ const CASES = [
     { name: 'scribbler', file: 'tests/engines/scribbler.cpp', status: 'failed', error: /impossible results/ },
     { name: 'syntax', source: 'int main( {', status: 'failed', error: /^Compilation failed: .*error/ },
     { name: 'sandbagger', file: 'tests/engines/sandbagger.cpp', status: 'failed', error: /Wrong results under full load/ },
+    { name: 'L5', file: 'examples/L5.cpp', status: 'passed' },
     { name: 'L4', file: 'examples/L4.cpp', status: 'passed' },
     { name: 'L2', file: 'examples/L2.cpp', status: 'passed' },
 ].filter((c) => !process.argv[3] || process.argv[3].split(',').includes(c.name));
@@ -20,7 +21,7 @@ const CASES = [
 async function submit({ name, file, source }) {
     const form = new FormData();
     form.append('team_name', `e2e-${name}`);
-    form.append('code_file', new Blob([source ?? fs.readFileSync(path.join(ROOT, file))]), `${name}.cpp`);
+    form.append('code_file', new Blob([source ?? readSubmission(path.join(ROOT, file))]), `${name}.cpp`);
     const res = await (await fetch(`${BASE}/api/submit`, { method: 'POST', body: form })).json();
     if (!res.success) throw new Error(`${name}: ${res.message}`);
     return res.job_id;

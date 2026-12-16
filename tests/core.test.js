@@ -109,7 +109,7 @@ async function correctness(t, engine, flow = randomFlow(20000)) {
     return run;
 }
 
-for (const level of ['L1', 'L2', 'L3', 'L4']) {
+for (const level of ['L1', 'L2', 'L3', 'L4', 'L5']) {
     test(`${level} matches the golden model`, async (t) => {
         const run = await correctness(t, `examples/${level}.cpp`);
         assert.equal(run.metrics.shutdown_reason, 'graceful');

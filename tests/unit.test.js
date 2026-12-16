@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseEngineCsv, computeScore } = require('../shared/jobMetrics');
 const { storageDriver } = require('../shared/storage');
-const { summarizeRuns } = require('../worker/phases/capacity');
+const { bestOf, hasSettled, spreadPercent } = require('../worker/phases/capacity');
 const { compileErrorMessage } = require('../worker/sandbox/compile');
 const { translatePath } = require('../worker/sandbox/hostPaths');
 const { validateSubmission } = require('../gateway/backend/app');
@@ -20,12 +20,19 @@ test('score rises with speed and falls with p99', () => {
     assert.ok(score(1000000, 600) > score(1000000, 900));
 });
 
-test('disturbed capacity runs do not change the result', () => {
-    const run = (ops, p99) => ({ ops, p50: 1, p90: 2, p99 });
-    const summary = summarizeRuns([run(1000, 300), run(400, 900), run(950, 350)]);
-    assert.equal(summary.capacity_ops, 1000);
-    assert.equal(summary.p99, 300);
-    assert.equal(summary.spread_percent, 60);
+const capacityRun = (capacity_ops, p99 = 300) => ({ capacity_ops, p99 });
+
+test('the best capacity run counts, whatever the others did', () => {
+    const runs = [capacityRun(1000), capacityRun(400, 900), capacityRun(1010, 2000)];
+    assert.equal(bestOf(runs), runs[0]);
+    assert.equal(spreadPercent(runs), 60.4);
+});
+
+test('capacity runs stop once the best three agree', () => {
+    const runsAt = (...speeds) => speeds.map((speed) => capacityRun(speed * 1e6));
+    assert.equal(hasSettled(runsAt(100, 100, 100, 100)), false, 'too few runs');
+    assert.equal(hasSettled(runsAt(100, 60, 99, 70, 99)), true);
+    assert.equal(hasSettled(runsAt(100, 60, 99, 70, 95)), false);
 });
 
 test('host paths resolve through the most specific mount', () => {

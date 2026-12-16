@@ -49,6 +49,17 @@ class Sandbox {
         this.probeId = 1;
     }
 
+    // Starts a sandbox, passes it to `run`, and always stops it again.
+    static async use(options, run) {
+        const sandbox = new Sandbox(options);
+        try {
+            await sandbox.start();
+            return await run(sandbox);
+        } finally {
+            await sandbox.stop();
+        }
+    }
+
     async start() {
         await Promise.all([removeContainer(this.wrapperName), removeContainer(this.engineName)]);
         this.hardTimer = setTimeout(() => {
@@ -132,9 +143,8 @@ class Sandbox {
         return this.hasLogged(`[Wrapper] Probe ${this.probeId} finished`) || this.wrapper.exit !== null;
     }
 
-    // The whole load has arrived and the engine is still busy with it.
-    isWorkingThroughLoad() {
-        return this.hasLogged(`[Wrapper] Load complete for probe ${this.probeId}\n`) && !this.hasProbeEnded();
+    hasReceivedLoad() {
+        return this.hasLogged(`[Wrapper] Load complete for probe ${this.probeId}\n`);
     }
 
     waitProbeFinished(timeoutMs) {
@@ -154,6 +164,10 @@ class Sandbox {
         const metrics = parseEngineCsv(fs.readFileSync(file, 'utf8'));
         if (!metrics) throw new PlatformError(`Probe ${this.probeId} wrote unreadable metrics`);
         return metrics;
+    }
+
+    async assertFinishedCleanly({ shutdown_reason: reason }) {
+        if (reason !== 'graceful') throw new Error(await this.describeFailure(reason));
     }
 
     // A crashed engine looks like a timeout to the wrapper, so check whether

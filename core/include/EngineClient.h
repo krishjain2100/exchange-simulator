@@ -1,6 +1,7 @@
 #pragma once
 #include "Channel.h"
 #include "Order.h"
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -17,8 +18,14 @@ public:
   // Wait for the engine to attach and finish Init().
   Status WaitReady(uint64_t timeout_ns);
 
-  // Trades reported for this order are left in messages().
-  Status ProcessOrder(const Order &order, uint64_t timeout_ns);
+  // Hands an order to the engine without waiting. At most kMaxOutstanding may
+  // be unanswered.
+  void SendOrder(const Order &order);
+  // Waits for the answer to the oldest unanswered order. Its trades are left in
+  // messages().
+  Status AwaitOrder(uint64_t timeout_ns);
+  size_t Outstanding() const { return static_cast<size_t>(last_id_ + 1 - oldest_id_); }
+
   Status Clear(uint64_t timeout_ns);
   Status GetRestingOrders(uint16_t instrument, size_t max_orders, uint64_t timeout_ns,
                           std::vector<Order> &out);
@@ -29,11 +36,18 @@ public:
 private:
   void Send(Channel::Command command, uint32_t instrument, const Order &order);
   Status Await(Channel::MessageKind expected, size_t max_messages, uint64_t timeout_ns);
+  bool WaitForMessage(uint64_t &deadline, uint64_t timeout_ns);
+  Channel::Message TakeMessage();
+  uint32_t &MaxTrades(uint64_t id) { return max_trades_[id % Channel::kMaxOutstanding]; }
 
   Channel::Layout *channel_ = nullptr;
   std::string name_;
-  // Private copies: the values in shared memory are never trusted.
-  uint64_t next_id_ = 0;
-  uint64_t head_ = 0;
   std::vector<Channel::Message> messages_;
+
+  // Private copies: the values in shared memory are never trusted.
+  uint64_t last_id_ = 0;   // last request sent
+  uint64_t oldest_id_ = 0; // oldest request without an answer
+  uint64_t head_ = 0;      // messages taken
+  uint64_t tail_ = 0;      // messages known to be published
+  std::array<uint32_t, Channel::kMaxOutstanding> max_trades_{}; // per waiting order
 };

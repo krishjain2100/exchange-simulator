@@ -1,5 +1,4 @@
 const path = require('path');
-const capacity = require('../shared/capacityConfig');
 
 // Where scripts/build_native.sh puts its output.
 const BUILD_DIR = path.resolve(__dirname, '../build');
@@ -10,9 +9,8 @@ const intEnv = (name, fallback) => {
 };
 
 module.exports = {
-    ...capacity,
     WORK_DIR: path.resolve(__dirname, '../data/jobs'),
-    BOT_REPLAY_BINARY: process.env.BOT_REPLAY_BINARY || path.join(BUILD_DIR, 'bot_replay'),
+    CAPACITY_LOAD_BINARY: process.env.CAPACITY_LOAD_BINARY || path.join(BUILD_DIR, 'capacity_load'),
     VERIFIER_BINARY: process.env.VERIFIER_BINARY || path.join(BUILD_DIR, 'verifier'),
 
     SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'hft-sandbox',
@@ -39,6 +37,10 @@ module.exports = {
     FLEET_BOTS: intEnv('FLEET_BOTS', 1020),
     FLEET_SHARDS: intEnv('FLEET_SHARDS', 1),
     FLEET_TIMEOUT_MS: 60_000,
+    CAPACITY_ORDERS: 3_000_000,
+    // Runs stop early once the best few agree.
+    CAPACITY_MIN_RUNS: 5,
+    CAPACITY_MAX_RUNS: 12,
     PHASE1_DRAIN_TIMEOUT_MS: 120_000,
-    PROBE_FINISH_TIMEOUT_MS: 90_000,
+    PROBE_FINISH_TIMEOUT_MS: 30_000,
 };

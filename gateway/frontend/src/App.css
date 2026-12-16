@@ -362,10 +362,17 @@ main {
   margin-bottom: 0;
 }
 
-.detailGroups {
+/* One row per phase: what it is on the left, its numbers on the right. */
+.detailGroup {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 48px;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 8px 32px;
+}
+
+.detailGroup + .detailGroup {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
 }
 
 .detailGroup h3 {
@@ -385,25 +392,21 @@ main {
 }
 
 .detailGroup dl {
-  margin: 8px 0 0;
-  font-size: 0.875rem;
-}
-
-.detailGroup dl div {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 3px 0;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0;
 }
 
 .detailGroup dt {
   color: var(--muted);
+  font-size: 0.8125rem;
 }
 
 .detailGroup dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  white-space: nowrap;
 }
 
 @media (max-width: 860px) {
@@ -420,8 +423,12 @@ main {
     grid-area: 1 / 2;
   }
 
-  .detailGroups {
+  .detailGroup {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .detailGroup dl {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 

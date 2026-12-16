@@ -7,11 +7,12 @@ const { toHostPath } = require('./hostPaths');
 
 const MAX_OUTPUT_FILE_BYTES = 256 * 1024 * 1024;
 
-function prepareJobDir(jobDir) {
+function prepareJobDir(jobDir, source) {
     fs.rmSync(jobDir, { recursive: true, force: true });
     for (const dir of ['submission', 'build', 'results']) {
         fs.mkdirSync(path.join(jobDir, dir), { recursive: true });
     }
+    fs.writeFileSync(path.join(jobDir, 'submission', 'submission.cpp'), source);
     // The containers run as their own unprivileged users.
     fs.chmodSync(path.join(jobDir, 'build'), 0o777);
     fs.chmodSync(path.join(jobDir, 'results'), 0o777);

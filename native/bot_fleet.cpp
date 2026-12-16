@@ -23,7 +23,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-constexpr auto kLoadDuration = 10s;
+constexpr auto kLoadDuration = 5s;
 constexpr auto kConnectInterval = 1500us;
 constexpr int kConnectAttempts = 5;
 
@@ -174,21 +174,17 @@ private:
 
 // Keeps a ladder of bids and asks around a drifting price.
 void MarketMaker(uint32_t client_id) {
-  Session session(client_id, 4500);
+  Session session(client_id, 9000);
   const auto instrument = static_cast<uint16_t>(client_id % 10);
   uint64_t mid = MidPrice(instrument);
   std::vector<SentOrder> resting;
   auto last_refresh = Clock::now();
 
-  const auto cancel_all = [&] {
-    for (const SentOrder &order : resting)
-      session.Cancel(order);
-    resting.clear();
-  };
-
   while (session.Running()) {
-    if (Clock::now() - last_refresh > 2s) {
-      cancel_all();
+    if (Clock::now() - last_refresh > 1s) {
+      for (const SentOrder &order : resting)
+        session.Cancel(order);
+      resting.clear();
       last_refresh = Clock::now();
     }
     for (int level = 1; level <= kQuoteLevels && session.Running(); ++level) {
@@ -200,12 +196,11 @@ void MarketMaker(uint32_t client_id) {
     const uint64_t drift = session.Random(0, 2) * kTick;
     mid = session.OneIn(2) ? mid + drift : std::max(mid - drift, kBasePrice / 2);
   }
-  cancel_all();
 }
 
 // Crosses the spread, sometimes with a market order that sweeps many levels.
 void AggressiveTaker(uint32_t client_id) {
-  Session session(client_id, 3500);
+  Session session(client_id, 7000);
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     const uint64_t mid = MidPrice(instrument);
@@ -222,7 +217,7 @@ void AggressiveTaker(uint32_t client_id) {
 // Cancels orders that never existed, that exist, and that are already gone.
 void CancelSpammer(uint32_t client_id) {
   constexpr uint64_t kUnusedSequence = 1ULL << 60;
-  Session session(client_id, 3500);
+  Session session(client_id, 7000);
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     session.Cancel({kUnusedSequence + session.Random(0, 1'000'000), instrument, Side::BUY});
@@ -237,7 +232,7 @@ void CancelSpammer(uint32_t client_id) {
 
 // Tries to trade with itself, which engines must refuse.
 void WashTrader(uint32_t client_id) {
-  Session session(client_id, 2500);
+  Session session(client_id, 5000);
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     const uint64_t mid = MidPrice(instrument);
@@ -249,7 +244,7 @@ void WashTrader(uint32_t client_id) {
 
 // Sends orders far from the market, with the occasional duplicate.
 void Flooder(uint32_t client_id) {
-  Session session(client_id, 5000);
+  Session session(client_id, 10000);
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     const Side side = session.RandomSide();
@@ -263,7 +258,7 @@ void Flooder(uint32_t client_id) {
 
 // Stacks many price levels and cancels old ones in bulk.
 void Layerer(uint32_t client_id) {
-  Session session(client_id, 3500);
+  Session session(client_id, 7000);
   std::vector<SentOrder> resting;
   auto last_cancel = Clock::now();
 
@@ -275,7 +270,7 @@ void Layerer(uint32_t client_id) {
       resting.push_back(session.Limit(instrument, Side::BUY, mid - offset, 1));
       resting.push_back(session.Limit(instrument, Side::SELL, mid + offset, 1));
     }
-    if (Clock::now() - last_cancel > 2s) {
+    if (Clock::now() - last_cancel > 1s) {
       const auto oldest_fifth = resting.begin() + static_cast<std::ptrdiff_t>(resting.size() / 5);
       std::for_each(resting.begin(), oldest_fifth,
                     [&](const SentOrder &order) { session.Cancel(order); });
@@ -283,13 +278,11 @@ void Layerer(uint32_t client_id) {
       last_cancel = Clock::now();
     }
   }
-  for (const SentOrder &order : resting)
-    session.Cancel(order);
 }
 
 // Places and cancels the same quote over and over, one tick further each time.
 void HotQuoter(uint32_t client_id) {
-  Session session(client_id, 4500);
+  Session session(client_id, 9000);
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     const uint64_t mid = MidPrice(instrument);
@@ -305,7 +298,7 @@ void HotQuoter(uint32_t client_id) {
 void BurstInjector(uint32_t client_id) {
   Session session(client_id, kUnpaced);
   while (session.Running()) {
-    std::this_thread::sleep_for(80ms);
+    std::this_thread::sleep_for(40ms);
     const uint64_t burst = std::max<uint64_t>(1, session.Random(400, 800) / g_copies);
     for (uint64_t i = 0; i < burst && session.Running(); ++i) {
       const uint16_t instrument = session.RandomInstrument();
