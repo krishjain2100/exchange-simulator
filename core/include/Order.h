@@ -14,7 +14,7 @@ struct Order {
   uint16_t instrument_id;   // 2 bytes
   Side side;                // 1 byte
   OrderType type;           // 1 byte
-  uint32_t _pad{0};         // 4 bytes — explicit padding for 32-byte cache-line alignment
+  uint32_t _pad{0};         // 4 bytes — holds the request number in the channel (Channel.h)
 };
 #pragma pack(pop)
 

@@ -60,9 +60,9 @@ bool EngineClient::Create(const std::string &name) {
   return true;
 }
 
-void EngineClient::Send(Command command, uint32_t instrument, const Order &order) {
+void EngineClient::Send(const Order &order) {
   ++last_id_;
-  channel_->RequestSlot(last_id_).Write(last_id_, command, instrument, order, has_two_threads_);
+  channel_->RequestSlot(last_id_).Write(last_id_, order, has_two_threads_);
 }
 
 EngineClient::Status EngineClient::TakeMessages(uint32_t thread, uint64_t count,
@@ -143,7 +143,7 @@ EngineClient::Status EngineClient::WaitReady(uint64_t timeout_ns) {
 }
 
 void EngineClient::SendOrder(const Order &order) {
-  Send(Command::ProcessOrder, order.instrument_id, order);
+  Send(order);
   // Every fill is for at least one lot, so the quantity bounds the trade count.
   MaxTrades(last_id_) = order.type == OrderType::CANCEL ? 0 : order.quantity;
 }
@@ -153,14 +153,14 @@ EngineClient::Status EngineClient::AwaitOrder(uint64_t timeout_ns) {
 }
 
 EngineClient::Status EngineClient::Clear(uint64_t timeout_ns) {
-  Send(Command::Clear, 0, Order{});
+  Send(Channel::MakeCommand(Command::Clear));
   return Await(MessageKind::Trade, 0, timeout_ns);
 }
 
 EngineClient::Status EngineClient::GetRestingOrders(uint16_t instrument, size_t max_orders,
                                                     uint64_t timeout_ns,
                                                     std::vector<Order> &out) {
-  Send(Command::GetRestingOrders, instrument, Order{});
+  Send(Channel::MakeCommand(Command::GetRestingOrders, instrument));
   const Status status = Await(MessageKind::Resting, max_orders, timeout_ns);
   out.clear();
   if (status != Status::Ok)
@@ -180,4 +180,4 @@ EngineClient::Status EngineClient::GetRestingOrders(uint16_t instrument, size_t 
   return status;
 }
 
-void EngineClient::SendExit() { Send(Command::Exit, 0, Order{}); }
+void EngineClient::SendExit() { Send(Channel::MakeCommand(Command::Exit)); }

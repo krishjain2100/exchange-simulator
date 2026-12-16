@@ -34,7 +34,7 @@ public:
   const std::vector<Channel::Message> &messages() const { return messages_; }
 
 private:
-  void Send(Channel::Command command, uint32_t instrument, const Order &order);
+  void Send(const Order &order);
   Status Await(Channel::MessageKind expected, size_t max_messages, uint64_t timeout_ns);
   Status TakeMessages(uint32_t thread, uint64_t count, Channel::MessageKind expected,
                       size_t max_messages);

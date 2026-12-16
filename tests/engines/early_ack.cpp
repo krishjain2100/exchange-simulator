@@ -69,34 +69,33 @@ __attribute__((constructor)) void Run() {
   Answer(0);
 
   for (uint64_t id = 1;; ++id) {
-    Channel::Command command{};
-    uint32_t instrument = 0;
     Order order{};
-    while (!channel->RequestSlot(id).Read(id, command, instrument, order))
+    while (!channel->RequestSlot(id).Read(id, order))
       Channel::CpuRelax();
 
-    switch (command) {
-    case Channel::Command::ProcessOrder:
-      if (CannotTrade(order)) {
+    if (order.type != Channel::kCommandType) {
+      const bool is_early = CannotTrade(order);
+      if (is_early)
         Answer(id);
-        engine->ProcessOrder(order);
-        continue;
-      }
       engine->ProcessOrder(order);
-      break;
-    case Channel::Command::Clear:
-      engine->Clear();
-      ForgetPrices();
-      break;
-    case Channel::Command::GetRestingOrders:
-      for (const Order &o : engine->GetRestingOrders(static_cast<uint16_t>(instrument)))
-        Push({o.sequence_id, o.price,
-              static_cast<uint64_t>(o.client_id) << 32 |
-                  static_cast<uint64_t>(o.side) << 8 | static_cast<uint64_t>(o.type),
-              o.quantity, o.instrument_id, Channel::MessageKind::Resting});
-      break;
-    case Channel::Command::Exit:
-      std::_Exit(0);
+      if (is_early)
+        continue;
+    } else {
+      switch (static_cast<Channel::Command>(order.sequence_id)) {
+      case Channel::Command::Clear:
+        engine->Clear();
+        ForgetPrices();
+        break;
+      case Channel::Command::GetRestingOrders:
+        for (const Order &o : engine->GetRestingOrders(order.instrument_id))
+          Push({o.sequence_id, o.price,
+                static_cast<uint64_t>(o.client_id) << 32 |
+                    static_cast<uint64_t>(o.side) << 8 | static_cast<uint64_t>(o.type),
+                o.quantity, o.instrument_id, Channel::MessageKind::Resting});
+        break;
+      case Channel::Command::Exit:
+        std::_Exit(0);
+      }
     }
     Answer(id);
   }

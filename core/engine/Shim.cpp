@@ -103,10 +103,7 @@ bool LookAhead::Peek(size_t distance, Order &order) {
   if (distance == 0 || distance > kMaxDistance)
     return false;
   const uint64_t id = t_outbox.CurrentRequest() + distance;
-  Command command{};
-  uint32_t instrument = 0;
-  return g_channel->RequestSlot(id).Read(id, command, instrument, order) &&
-         command == Command::ProcessOrder;
+  return g_channel->RequestSlot(id).Read(id, order) && order.type != Channel::kCommandType;
 }
 
 namespace {
@@ -138,41 +135,42 @@ void WaitForRequest(uint64_t id) {
   }
 }
 
+void RunCommand(ExchangeEngine &engine, const Order &request) {
+  switch (static_cast<Command>(request.sequence_id)) {
+  case Command::Clear:
+    engine.Clear();
+    break;
+  case Command::GetRestingOrders:
+    PushRestingOrders(engine, request.instrument_id);
+    break;
+  case Command::Exit:
+    std::_Exit(0);
+  }
+}
+
 // Every thread reads every request, and handles the ones that are its own.
 void Serve(ExchangeEngine &engine, uint32_t thread) {
   t_outbox.Open(thread);
   const uint32_t threads = engine.Threads();
-  Command command{};
-  uint32_t instrument = 0;
   Order order{};
 
   for (uint64_t id = 1;; ++id) {
     WaitForRequest(id);
-    if (!g_channel->RequestSlot(id).Read(id, command, instrument, order))
+    if (!g_channel->RequestSlot(id).Read(id, order))
       continue; // The other thread has answered it already.
 
-    // Everything but orders is sent while nothing else is waiting.
-    const bool is_order = command == Command::ProcessOrder;
-    const uint32_t owner = is_order && threads > 1 ? engine.ThreadFor(order) : 0;
+    const bool is_command = order.type == Channel::kCommandType;
+    const uint32_t owner = threads == 1 || is_command ? 0 : engine.ThreadFor(order);
     if (owner >= threads)
       Fail("ThreadFor() named a thread that does not exist");
     if (owner != thread)
       continue;
 
     t_outbox.StartRequest(id);
-    switch (command) {
-    case Command::ProcessOrder:
+    if (is_command)
+      RunCommand(engine, order);
+    else
       engine.ProcessOrder(order);
-      break;
-    case Command::Clear:
-      engine.Clear();
-      break;
-    case Command::GetRestingOrders:
-      PushRestingOrders(engine, static_cast<uint16_t>(instrument));
-      break;
-    case Command::Exit:
-      std::_Exit(0);
-    }
     t_outbox.FinishRequest();
   }
 }

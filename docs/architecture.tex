@@ -205,8 +205,10 @@ generating nor delivering an order can affect the score. The same list is what t
 verifier replays afterwards.
 
 During the run, the judge keeps up to 64 orders waiting in shared memory, so the engine
-moves straight from one to the next. An order that makes no trades costs one
-cache line on the way in and a 16-byte answer on the way back.
+moves straight from one to the next. An order takes
+32~bytes on the way in, and one that makes no trades takes a 16-byte answer on the way
+back. The queue has twice as many slots as waiting orders, so the two sides never work on
+the same piece of memory.
 
 An order's latency runs from the previous answer to its own. Answering early
 therefore gains nothing: unfinished work delays the next answer. The judge takes
@@ -311,31 +313,33 @@ lowest score, relative to its average.
 \toprule
 \textbf{Engine} & \textbf{ns per order} & \textbf{p99 (ns)} & \textbf{Score} & \textbf{Range} \\
 \midrule
-L3 & 157 & 483 & 4.6M & 4\% \\
-L4 & 78 & 167 & 11.1M & 2\% \\
-L5 & 26 & 125 & 35.1M & 4\% \\
+L3 & 155 & 483 & 4.6M & 9\% \\
+L4 & 77 & 167 & 11.3M & 4\% \\
+L5 & 25 & 108 & 36.7M & 9\% \\
 \midrule
-L4 on two threads & 53 & 225 & 15.7M & 16\% \\
-L4 looking ahead & 69 & 167 & 12.6M & 3\% \\
+L4 on two threads & 55 & 242 & 15.0M & 23\% \\
+L4 looking ahead & 70 & 167 & 12.3M & 4\% \\
 \midrule
-\code{early\_ack} (cheat built on L4) & 78 & 208 & 10.8M & 4\% \\
-\code{memorizer} (cheat built on L4) & 76 & 167 & 11.3M & 6\% \\
+\code{early\_ack} (cheat built on L4) & 76 & 208 & 11.1M & 8\% \\
+\code{memorizer} (cheat built on L4) & 77 & 167 & 11.3M & 7\% \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\textbf{Repeatability.} L5 beat L4 and L4 beat L3 in every round. These numbers come from
-a quiet laptop. In a busier session, ranges were 10 to 30\%, and one L5 submission was slow
+\textbf{Repeatability.} L5 beat L4 and L4 beat L3 in every round. In an
+earlier, busier session, one L5 submission was slow
 in every run and scored 46\% below the others. Repeated runs even out short disturbances,
 not ones that last a whole submission. On a laptop in normal use, treat engines within
 about 20\% of each other as tied, and submit again if a score looks low.
 
-\textbf{Two threads.} The second thread raised L4's score by about 40\%. It did not help L5,
-which spends so little time on an order that the judge is the limit.
+\textbf{Two threads.} The second thread raised L4's score by about a third. It gains little on
+an engine as fast as L5, where handing the order over costs about as much as matching it.
 
-\textbf{The judge's floor.} An engine that does nothing also takes about 25~ns per order:
-the cost of passing an order over and an answer back. L5 is already there, so the judge
-can't tell it from a faster engine.
+\textbf{The judge's overhead.} An engine that does nothing takes about 15~ns per order, so
+that is the fastest the judge can measure. L5 takes about 15~ns when called directly, with
+no judge, and 25~ns here. The difference is the cost of moving each order and answer
+between two processor cores. It weighs most on the fastest engines: for L4 it is about
+10\%.
 
 \code{scripts/measure\_capacity.js} repeats these measurements.
 
