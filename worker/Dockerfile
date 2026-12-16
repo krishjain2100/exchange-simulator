@@ -3,7 +3,7 @@ WORKDIR /src
 COPY core/ core/
 COPY native/ native/
 COPY scripts/build_native.sh scripts/
-RUN scripts/build_native.sh capacity_load verifier
+RUN scripts/build_native.sh verifier
 
 FROM node:22-bookworm-slim
 COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker

@@ -1,6 +1,7 @@
 // Runs a submission in two containers:
 //
-//   wrapper  trusted. Owns the port, the clock, the order log and results/.
+//   wrapper  trusted. Owns the orders, the clock and results/. Only has a
+//            network in the correctness phase, where bots send the orders.
 //   engine   contestant code. No network, no results, read-only, not root.
 //
 // They share only an IPC namespace, for the shared-memory order channel.
@@ -22,7 +23,8 @@ const WRAPPER_PORT = 8080;
 const FAILURE_MESSAGES = {
     queue_overflow: 'Engine fell too far behind the correctness load',
     sla_breach: 'Engine took more than 1s on a single order',
-    clear_timeout: 'Engine did not finish Clear() in time',
+    clear_failed: 'Engine did not finish Clear()',
+    run_timeout: `Engine is too slow: a capacity run took more than ${config.CAPACITY_RUN_TIMEOUT_MS / 1000}s`,
     protocol_violation: 'Engine reported impossible results (for example, more fills than the order quantity)',
 };
 
@@ -46,7 +48,9 @@ class Sandbox {
         this.mode = mode;
         this.wrapperName = `hft-${job_id}-${mode}-wrapper`;
         this.engineName = `hft-${job_id}-${mode}-engine`;
-        this.probeId = 1;
+        // Correctness is a single run that starts by itself. Capacity runs are
+        // started one at a time.
+        this.run = mode === 'capacity' ? 0 : 1;
     }
 
     // Starts a sandbox, passes it to `run`, and always stops it again.
@@ -71,18 +75,18 @@ class Sandbox {
         await this.startEngine();
     }
 
-    async startWrapper() {
-        const network = [];
-        if (config.DOCKER_NET) {
-            network.push('--network', config.DOCKER_NET);
-        } else {
-            this.host = '127.0.0.1';
-            this.port = await getPort();
-            network.push('-p', `127.0.0.1:${this.port}:${WRAPPER_PORT}`);
-        }
+    async networkOptions() {
+        if (this.mode === 'capacity') return ['--network', 'none'];
+        if (config.DOCKER_NET) return ['--network', config.DOCKER_NET];
+        this.host = '127.0.0.1';
+        this.port = await getPort();
+        return ['-p', `127.0.0.1:${this.port}:${WRAPPER_PORT}`];
+    }
 
+    async startWrapper() {
         this.wrapper = startContainer(this.wrapperName, [
-            ...network,
+            '--interactive', // Capacity runs are requested over stdin.
+            ...await this.networkOptions(),
             '--user', config.WRAPPER_USER,
             '--ipc', 'shareable',
             ...resourceLimits(config.WRAPPER_CPUS, config.WRAPPER_MEMORY_MB, config.WRAPPER_CPUSET),
@@ -95,7 +99,7 @@ class Sandbox {
             throw new PlatformError(`Wrapper did not start: ${this.wrapper.output.slice(-500)}`);
         }
 
-        if (config.DOCKER_NET) {
+        if (this.mode === 'correctness' && config.DOCKER_NET) {
             this.host = await containerIp(this.wrapperName, config.DOCKER_NET);
             this.port = WRAPPER_PORT;
         }
@@ -115,13 +119,13 @@ class Sandbox {
             config.SANDBOX_IMAGE, '/build/engine',
         ]);
 
-        const isListening = await waitUntil(
+        const isReady = await waitUntil(
             [this.wrapper, this.engine],
-            () => this.hasLogged('[Wrapper] Probe 1 listening'),
+            () => this.hasLogged('[Wrapper] Ready'),
             config.SANDBOX_START_TIMEOUT_MS,
             () => this.wrapper.exit || this.engine.exit,
         );
-        if (isListening) return;
+        if (isReady) return;
         if (isDockerFailure(this.engine.exit)) {
             throw new PlatformError(`Engine container failed: ${this.engine.output.slice(-500)}`);
         }
@@ -139,30 +143,23 @@ class Sandbox {
         return waitUntil([this.wrapper], () => this.hasLogged(text), timeoutMs, () => this.wrapper.exit);
     }
 
-    hasProbeEnded() {
-        return this.hasLogged(`[Wrapper] Probe ${this.probeId} finished`) || this.wrapper.exit !== null;
+    // Asks the wrapper to generate this many orders and time the engine on them.
+    startCapacityRun(orderCount) {
+        this.run += 1;
+        this.wrapper.stdin.write(`${orderCount}\n`);
     }
 
-    hasReceivedLoad() {
-        return this.hasLogged(`[Wrapper] Load complete for probe ${this.probeId}\n`);
+    hasRunEnded() {
+        return this.hasLogged(`[Wrapper] Run ${this.run} finished`) || this.wrapper.exit !== null;
     }
 
-    waitProbeFinished(timeoutMs) {
-        return this.waitForLog(`[Wrapper] Probe ${this.probeId} finished`, timeoutMs);
-    }
-
-    // The wrapper clears the engine between probes, then listens again.
-    async nextProbe() {
-        this.probeId += 1;
-        if (!await this.waitForLog(`[Wrapper] Probe ${this.probeId} listening`, config.PROBE_FINISH_TIMEOUT_MS)) {
-            throw new Error(await this.describeFailure('clear_timeout'));
-        }
+    waitRunFinished(timeoutMs) {
+        return this.waitForLog(`[Wrapper] Run ${this.run} finished`, timeoutMs);
     }
 
     readMetrics() {
-        const file = path.join(this.resultsDir, `probe_${this.probeId}_metrics.txt`);
-        const metrics = parseEngineCsv(fs.readFileSync(file, 'utf8'));
-        if (!metrics) throw new PlatformError(`Probe ${this.probeId} wrote unreadable metrics`);
+        const metrics = parseEngineCsv(fs.readFileSync(path.join(this.resultsDir, 'metrics.txt'), 'utf8'));
+        if (!metrics) throw new PlatformError(`Run ${this.run} wrote unreadable metrics`);
         return metrics;
     }
 

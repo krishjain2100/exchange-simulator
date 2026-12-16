@@ -37,10 +37,10 @@ template <typename T> bool WriteAll(FILE *file, const T *data, size_t count) {
 
 namespace Artifacts {
 
-bool WriteMetrics(const std::string &path, const RunResult &result, RunContext &ctx) {
-  const Percentiles latency = Summarize(ctx.latencies);
+bool WriteMetrics(RunResult &result) {
+  const Percentiles latency = Summarize(result.latencies);
 
-  std::ofstream file(path);
+  std::ofstream file("metrics.txt");
   file << result.orders << "," << result.trades << "," << result.duration_ns << ","
        << result.reason << "," << latency.p50 << "," << latency.p90 << "," << latency.p99
        << "\n";
@@ -52,7 +52,7 @@ bool WriteMetrics(const std::string &path, const RunResult &result, RunContext &
   return file.good();
 }
 
-bool WriteVerification(EngineClient &engine, RunContext &ctx, RunResult &result) {
+bool WriteVerification(EngineClient &engine, RunResult &result) {
   FILE *payload = fopen("payload.bin", "wb");
   if (payload == nullptr)
     return false;
@@ -60,7 +60,7 @@ bool WriteVerification(EngineClient &engine, RunContext &ctx, RunResult &result)
   bool ok = true;
   for (uint16_t i = 1; ok && i <= NUM_INSTRUMENTS; ++i) {
     std::vector<Order> resting;
-    const auto status = engine.GetRestingOrders(i, ctx.input_ledger.size(),
+    const auto status = engine.GetRestingOrders(i, result.order_log.size(),
                                                 CONTROL_TIMEOUT_NS, resting);
     if (status != EngineClient::Status::Ok) {
       result.engine_lost = true;
@@ -80,7 +80,7 @@ bool WriteVerification(EngineClient &engine, RunContext &ctx, RunResult &result)
   FILE *ledger = fopen("input_ledger.bin", "wb");
   if (ledger == nullptr)
     return false;
-  ok = WriteAll(ledger, ctx.input_ledger.data(), ctx.input_ledger.size()) && ok;
+  ok = WriteAll(ledger, result.order_log.data(), result.order_log.size()) && ok;
   return fclose(ledger) == 0 && ok;
 }
 

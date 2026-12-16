@@ -56,10 +56,10 @@ int OpenListeningSocket(int port) {
   return fd;
 }
 
-// Reads orders from every connected bot and puts them on the dispatcher queue.
+// Reads orders from every connected bot and puts them on the queue.
 class OrderServer {
 public:
-  OrderServer(int listen_fd, RunContext &ctx) : listen_fd_(listen_fd), ctx_(ctx) {}
+  OrderServer(int listen_fd, OrderQueue &queue) : listen_fd_(listen_fd), queue_(queue) {}
 
   ~OrderServer() {
     for (const auto &[fd, pending] : clients_)
@@ -73,7 +73,7 @@ public:
     }
 
     std::vector<int> ready_fds;
-    while (!ctx_.IngressClosed() && !IsDrained()) {
+    while (!queue_.IsClosed() && !IsDrained()) {
       if (!poller_.Wait(kPollTimeoutMs, ready_fds)) {
         perror("[Wrapper ERROR] Polling failed");
         return;
@@ -112,7 +112,7 @@ private:
 
     std::vector<char> &pending = client->second;
     char chunk[kReceiveBytes];
-    while (!ctx_.IngressClosed()) {
+    while (!queue_.IsClosed()) {
       const ssize_t received = recv(fd, chunk, sizeof(chunk), 0);
       if (received > 0) {
         pending.insert(pending.end(), chunk, chunk + received);
@@ -143,34 +143,25 @@ private:
     const ParsedMessage message = ParseOrderFrame(frame, sizeof(Order));
     switch (message.kind) {
     case ParsedMessage::Kind::Order:
-      ctx_.EnqueueOrder(message.order);
+      queue_.Push(message.order);
       break;
     case ParsedMessage::Kind::PoisonPill:
-      HandlePoisonPill(message.order.sequence_id);
+      draining_ = true;
       break;
     case ParsedMessage::Kind::Invalid:
       break;
     }
   }
 
-  void HandlePoisonPill(uint64_t probe_id) {
-    if (probe_id != ctx_.ProbeId()) {
-      std::cout << "[Wrapper] Ignored stale poison pill for probe " << probe_id << "\n";
-      return;
-    }
-    std::cout << "[Wrapper] Load complete for probe " << probe_id << "\n";
-    draining_ = true;
-  }
-
   // The pill can overtake orders still in flight on other connections, so wait
-  // for every client to hang up before ending the probe.
+  // for every client to hang up before ending the run.
   bool IsDrained() const {
     return draining_ &&
            (clients_.empty() || MonotonicNowNs() - last_data_ns_ >= kDrainGraceNs);
   }
 
   int listen_fd_;
-  RunContext &ctx_;
+  OrderQueue &queue_;
   Poller poller_;
   std::unordered_map<int, std::vector<char>> clients_; // fd -> unparsed bytes
   bool draining_ = false;
@@ -179,7 +170,7 @@ private:
 
 } // namespace
 
-void RunNetworkServer(RunContext &ctx) {
+void RunNetworkServer(OrderQueue &queue) {
   const int port = PortFromEnv();
   const int listen_fd = OpenListeningSocket(port);
   if (listen_fd < 0) {
@@ -188,9 +179,9 @@ void RunNetworkServer(RunContext &ctx) {
   }
 
   // The worker waits for this line before sending load.
-  std::cout << "[Wrapper] Probe " << ctx.ProbeId() << " listening on port " << port << "\n";
-  OrderServer(listen_fd, ctx).Run();
+  std::cout << "[Wrapper] Ready\n";
+  OrderServer(listen_fd, queue).Run();
 
   close(listen_fd);
-  ctx.SignalIngressComplete();
+  queue.Close();
 }

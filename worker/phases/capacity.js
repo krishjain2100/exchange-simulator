@@ -1,12 +1,13 @@
-// Phase 2: how fast can the engine go? The whole load is queued first, then the
-// engine runs through it flat out, so the load generator is never the bottleneck.
+// Phase 2: how fast can the engine go? The wrapper generates the orders before it
+// starts the clock, then the engine runs through them flat out.
 const fs = require('fs');
 const path = require('path');
 const createLogger = require('../../shared/logger');
 const { computeScore } = require('../../shared/jobMetrics');
-const { CAPACITY_MIN_RUNS, CAPACITY_MAX_RUNS, CAPACITY_ORDERS } = require('../config');
+const {
+    CAPACITY_MIN_RUNS, CAPACITY_MAX_RUNS, CAPACITY_ORDERS, CAPACITY_RUN_TIMEOUT_MS,
+} = require('../config');
 const { PlatformError } = require('../errors');
-const { runCapacityLoad } = require('../load/capacityLoad');
 const { Sandbox } = require('../sandbox/Sandbox');
 const { verify } = require('../verify');
 
@@ -19,15 +20,18 @@ const AGREEMENT = 0.98;
 const scoreOf = (run) => computeScore(run).final_score;
 
 async function runOnce(sandbox) {
-    const sent = await runCapacityLoad(sandbox);
-    const metrics = sandbox.readMetrics();
-
-    await sandbox.assertFinishedCleanly(metrics);
-    if (metrics.orders_processed !== sent) {
-        throw new PlatformError(`Sent ${sent} orders but ${metrics.orders_processed} arrived`);
+    sandbox.startCapacityRun(CAPACITY_ORDERS);
+    if (!await sandbox.waitRunFinished(CAPACITY_RUN_TIMEOUT_MS)) {
+        if (sandbox.wrapper.exit) {
+            throw new PlatformError(`The wrapper stopped: ${sandbox.wrapper.output.slice(-300)}`);
+        }
+        throw new Error(await sandbox.describeFailure('run_timeout'));
     }
-    const { p50, p90, p99, processing_duration_ns } = metrics;
-    return { capacity_ops: Math.floor(sent * 1e9 / processing_duration_ns), p50, p90, p99 };
+    const metrics = sandbox.readMetrics();
+    await sandbox.assertFinishedCleanly(metrics);
+
+    const { orders_processed, processing_duration_ns, p50, p90, p99 } = metrics;
+    return { capacity_ops: Math.floor(orders_processed * 1e9 / processing_duration_ns), p50, p90, p99 };
 }
 
 function hasSettled(runs) {
@@ -61,7 +65,6 @@ async function measureCapacity({ job_id, jobDir }) {
     const runs = await Sandbox.use({ job_id, jobDir, mode: 'capacity' }, async (sandbox) => {
         const finished = [];
         while (finished.length < CAPACITY_MAX_RUNS && !hasSettled(finished)) {
-            if (finished.length > 0) await sandbox.nextProbe();
             const run = await runOnce(sandbox);
             finished.push(run);
             if (bestOf(finished) === run) keepForVerifier(sandbox.resultsDir, bestRunDir);
@@ -73,7 +76,13 @@ async function measureCapacity({ job_id, jobDir }) {
     // Skipping work makes an engine look fast. Only the best run counts towards
     // the score, so it is the only one worth cheating in.
     await verify(bestRunDir, CAPACITY_ORDERS, 'Wrong results under full load');
-    return { ...bestOf(runs), runs: runs.length, spread_percent: spreadPercent(runs) };
+    const best = bestOf(runs);
+    return {
+        ...best,
+        best_run: runs.indexOf(best),
+        run_speeds: runs.map((run) => run.capacity_ops),
+        spread_percent: spreadPercent(runs),
+    };
 }
 
 module.exports = { measureCapacity, bestOf, hasSettled, spreadPercent };

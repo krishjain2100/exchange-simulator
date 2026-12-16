@@ -18,6 +18,7 @@ namespace {
 
 constexpr uint32_t kSpinsPerClockCheck = 1024;
 constexpr uint32_t kSpinsBeforeYield = 64 * 1024;
+constexpr uint64_t kNoAnswer = ~0ULL;
 
 } // namespace
 
@@ -54,6 +55,7 @@ bool EngineClient::Create(const std::string &name) {
   }
   // Zeroing also touches every page now rather than on the hot path.
   channel_ = new (mem) Channel::Layout{};
+  channel_->answers[0].id = kNoAnswer; // Request 0 is the engine saying it is ready.
   messages_.reserve(Channel::kSlots);
   return true;
 }
@@ -67,66 +69,60 @@ void EngineClient::Send(Command command, uint32_t instrument, const Order &order
   request.id.store(last_id_, std::memory_order_release);
 }
 
-// Spins until the engine has published something. `deadline` starts at 0 and is
-// set on the first clock check, which keeps the clock out of the fast path.
-bool EngineClient::WaitForMessage(uint64_t &deadline, uint64_t timeout_ns) {
-  if (head_ != tail_)
-    return true;
-
+EngineClient::Status EngineClient::TakeMessages(uint64_t end, MessageKind expected,
+                                                size_t max_messages) {
+  const uint64_t count = end - head_;
+  if (count > Channel::kSlots || messages_.size() + count > max_messages)
+    return Status::ProtocolViolation;
+  for (; head_ != end; ++head_) {
+    // A copy, because the engine can still change the slot.
+    Message message;
+    std::memcpy(&message, &channel_->slots[head_ & Channel::kSlotMask], sizeof(message));
+    if (message.kind != expected)
+      return Status::ProtocolViolation;
+    messages_.push_back(message);
+  }
   channel_->head.store(head_, std::memory_order_release);
-  for (uint32_t spins = 1;; ++spins) {
-    tail_ = channel_->tail.load(std::memory_order_acquire);
-    if (head_ != tail_)
-      return true;
+  return Status::Ok;
+}
 
+// Spins until the oldest request is answered, and collects its messages. The
+// clock is only read now and then, which keeps it out of the fast path.
+EngineClient::Status EngineClient::Await(MessageKind expected, size_t max_messages,
+                                         uint64_t timeout_ns) {
+  messages_.clear();
+  Channel::Answer &answer = channel_->AnswerSlot(oldest_id_);
+  uint64_t deadline = 0;
+
+  for (uint32_t spins = 1; answer.id.load(std::memory_order_acquire) != oldest_id_; ++spins) {
     Channel::CpuRelax();
     if (spins % kSpinsPerClockCheck != 0)
       continue;
+
     const uint64_t now = MonotonicNowNs();
     if (deadline == 0)
       deadline = now + timeout_ns;
     if (now >= deadline)
-      return false;
+      return Status::Timeout;
+    // A request with more messages than slots waits for some to be taken.
+    const uint64_t tail = channel_->tail.load(std::memory_order_acquire);
+    if (tail > head_) {
+      const Status status = TakeMessages(tail, expected, max_messages);
+      if (status != Status::Ok)
+        return status;
+    }
     if (spins >= kSpinsBeforeYield)
       sched_yield();
   }
-}
 
-Message EngineClient::TakeMessage() {
-  // A copy, because the engine can still change the slot.
-  Message message;
-  std::memcpy(&message, &channel_->slots[head_ & Channel::kSlotMask], sizeof(message));
-  ++head_;
-  return message;
-}
-
-// Collects the messages that answer the oldest request, up to its DONE.
-EngineClient::Status EngineClient::Await(MessageKind expected, size_t max_messages,
-                                         uint64_t timeout_ns) {
-  messages_.clear();
-  uint64_t deadline = 0;
-
-  for (;;) {
-    if (!WaitForMessage(deadline, timeout_ns))
-      return Status::Timeout;
-    if (tail_ - head_ > Channel::kSlots)
-      return Status::ProtocolViolation;
-
-    const Message message = TakeMessage();
-    if (message.kind == MessageKind::Done) {
-      const bool answers_oldest = message.a == oldest_id_;
-      ++oldest_id_;
-      return answers_oldest ? Status::Ok : Status::ProtocolViolation;
-    }
-    if (message.kind != expected || messages_.size() >= max_messages)
-      return Status::ProtocolViolation;
-    messages_.push_back(message);
-  }
+  ++oldest_id_;
+  const uint64_t end = answer.messages_end;
+  return end == head_ ? Status::Ok : TakeMessages(end, expected, max_messages);
 }
 
 // The engine announces itself by answering request 0, which is never sent.
 EngineClient::Status EngineClient::WaitReady(uint64_t timeout_ns) {
-  return Await(MessageKind::Done, 0, timeout_ns);
+  return Await(MessageKind::Trade, 0, timeout_ns);
 }
 
 void EngineClient::SendOrder(const Order &order) {
@@ -141,7 +137,7 @@ EngineClient::Status EngineClient::AwaitOrder(uint64_t timeout_ns) {
 
 EngineClient::Status EngineClient::Clear(uint64_t timeout_ns) {
   Send(Command::Clear, 0, Order{});
-  return Await(MessageKind::Done, 0, timeout_ns);
+  return Await(MessageKind::Trade, 0, timeout_ns);
 }
 
 EngineClient::Status EngineClient::GetRestingOrders(uint16_t instrument, size_t max_orders,

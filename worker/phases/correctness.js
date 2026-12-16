@@ -9,11 +9,11 @@ const { verify } = require('../verify');
 
 // Returns the number of orders sent, or null if the engine failed under them.
 async function sendBotOrders(sandbox, { client, job_id }) {
-    const { host, port, probeId } = sandbox;
-    const sent = await runFleet(client, { job_id, host, port, hasEnded: () => sandbox.hasProbeEnded() });
-    if (sent !== null) await sendPoisonPill({ host, port, probeId });
+    const { host, port } = sandbox;
+    const sent = await runFleet(client, { job_id, host, port, hasEnded: () => sandbox.hasRunEnded() });
+    if (sent !== null) await sendPoisonPill({ host, port });
 
-    if (!await sandbox.waitProbeFinished(PHASE1_DRAIN_TIMEOUT_MS)) {
+    if (!await sandbox.waitRunFinished(PHASE1_DRAIN_TIMEOUT_MS)) {
         throw new Error(`Engine did not work through the Phase 1 backlog within ${PHASE1_DRAIN_TIMEOUT_MS / 1000}s`);
     }
     return sent;

@@ -25,7 +25,7 @@ function Entry({ entry, rank, topScore }) {
       </tr>
       {open && (
         <tr className="entryDetails">
-          <td colSpan={COLUMN_COUNT}><RunDetails run={entry} jobId={entry.best_job_id} /></td>
+          <td colSpan={COLUMN_COUNT}><RunDetails run={entry} /></td>
         </tr>
       )}
     </Fragment>

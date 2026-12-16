@@ -2,11 +2,7 @@ const { QUEUE } = require('./jobQueue');
 
 // Bump when a change makes old scores incomparable with new ones. Each version
 // has its own leaderboard; older ones stay in Redis untouched.
-// v2: engines run in their own process, and the score uses the capacity test.
-// v3: scores leave out most of the judge's own time, and every run has new orders.
-// v4: more realistic capacity orders: moving prices, bunched levels, recent cancels.
-// v5: the judge adds less time per order, and one run sets both speed and p99.
-const SCORING_VERSION = 5;
+const SCORING_VERSION = 6;
 const TEAMS_SET = `hackathon:v${SCORING_VERSION}:teams`;
 const JOBS_LIST = 'hackathon:jobs';
 const JOB_SEQ_KEY = 'hackathon:job_seq';

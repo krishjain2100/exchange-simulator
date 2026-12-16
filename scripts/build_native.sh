@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 targets=("$@")
-[ ${#targets[@]} -gt 0 ] || targets=(bot_fleet capacity_load verifier)
+[ ${#targets[@]} -gt 0 ] || targets=(bot_fleet verifier)
 
 mkdir -p build
 for target in "${targets[@]}"; do

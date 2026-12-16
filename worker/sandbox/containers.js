@@ -33,7 +33,7 @@ function removeAllContainersSync() {
 function startContainer(name, args) {
     activeContainers.add(name);
     const child = spawn('docker', ['run', '--name', name, ...LOCKDOWN, ...args]);
-    const proc = { name, output: '', exit: null, onChange: new Set() };
+    const proc = { name, output: '', exit: null, onChange: new Set(), stdin: child.stdin };
     const notify = () => { for (const fn of [...proc.onChange]) fn(); };
     const collect = (d) => {
         // Contestants control what their container prints; keep only the tail.
@@ -47,6 +47,7 @@ function startContainer(name, args) {
         activeContainers.delete(name);
         notify();
     };
+    child.stdin.on('error', () => { }); // The container is gone; `exit` says why.
     child.on('error', (err) => finish({ code: -1, error: err.message }));
     child.on('close', (code) => finish({ code }));
     return proc;

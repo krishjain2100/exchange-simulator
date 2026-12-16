@@ -74,7 +74,7 @@ async function startRun(t, engineSource, mode) {
     const env = { ...process.env, HFT_CHANNEL: `/hft_t${process.pid}_${id}`, HFT_PORT: String(id), HFT_RUN_MODE: mode };
     const engineBinary = buildEngine(engineSource);
     const wrapper = spawn(WRAPPER, [], { cwd: dir, env });
-    const run = { dir, port: id, log: '', exited: false };
+    const run = { dir, port: id, log: '', exited: false, stdin: wrapper.stdin };
     wrapper.stdout.on('data', (d) => { run.log += d; });
     const exit = new Promise((r) => wrapper.on('close', () => { run.exited = true; r(); }));
     run.waitFor = async (text, ms = 15000) => {
@@ -98,13 +98,15 @@ const send = (port, buffers) => new Promise((resolve) => {
     s.resume();
 });
 
+const readMetrics = (run) => parseEngineCsv(fs.readFileSync(path.join(run.dir, 'metrics.txt'), 'utf8'));
+
 async function correctness(t, engine, flow = randomFlow(20000)) {
     const run = await startRun(t, engine, 'correctness');
-    await run.waitFor('Probe 1 listening');
+    await run.waitFor('[Wrapper] Ready');
     await send(run.port, flow);
-    await send(run.port, [buildPoisonPillBuffer(1)]);
+    await send(run.port, [buildPoisonPillBuffer()]);
     await run.exit;
-    run.metrics = parseEngineCsv(fs.readFileSync(path.join(run.dir, 'probe_1_metrics.txt'), 'utf8'));
+    run.metrics = readMetrics(run);
     run.sent = flow.length;
     return run;
 }
@@ -138,7 +140,7 @@ test('corrupting the shared memory is caught', async (t) => {
 test('forged result files never reach the results directory', async (t) => {
     const run = await startRun(t, 'tests/engines/forger.cpp', 'correctness');
     await new Promise((r) => setTimeout(r, 1500));
-    assert.ok(!run.log.includes('listening'));
+    assert.ok(!run.log.includes('[Wrapper] Ready'));
     assert.deepEqual(fs.readdirSync(run.dir), []);
 });
 
@@ -149,38 +151,28 @@ test('the verifier rejects empty and incomplete order logs', async (t) => {
     await assert.rejects(runChild(VERIFIER, [run.dir]), /order log is empty/);
 });
 
-test('a late poison pill cannot end or overwrite another probe', async (t) => {
+test('each capacity run uses new orders and gives correct results', async (t) => {
     const run = await startRun(t, 'examples/L4.cpp', 'capacity');
-    const metrics = (n) => parseEngineCsv(fs.readFileSync(path.join(run.dir, `probe_${n}_metrics.txt`), 'utf8'));
+    await run.waitFor('[Wrapper] Ready');
 
-    await run.waitFor('Probe 1 listening');
-    await send(run.port, randomFlow(5000));
-    await send(run.port, [buildPoisonPillBuffer(1)]);
-    await run.waitFor('Probe 2 listening');
-
-    await send(run.port, [buildPoisonPillBuffer(1)]);
-    await run.waitFor('Ignored stale poison pill');
-    await send(run.port, randomFlow(3000));
-    await send(run.port, [buildPoisonPillBuffer(2)]);
-    await run.waitFor('Probe 3 listening');
-
-    assert.equal(metrics(1).orders_processed, randomFlow(5000).length);
-    assert.equal(metrics(2).orders_processed, randomFlow(3000).length);
-    assert.ok(metrics(2).p99 >= metrics(2).p50);
-    await runChild(VERIFIER, [run.dir, randomFlow(3000).length]);
+    const orderLogs = [];
+    for (const number of [1, 2]) {
+        run.stdin.write('100000\n');
+        await run.waitFor(`Run ${number} finished`);
+        const metrics = readMetrics(run);
+        assert.equal(metrics.shutdown_reason, 'graceful');
+        assert.equal(metrics.orders_processed, 100000);
+        assert.ok(metrics.trades_executed > 100);
+        assert.ok(metrics.p50 > 0 && metrics.p99 >= metrics.p50);
+        await runChild(VERIFIER, [run.dir, 100000]);
+        orderLogs.push(fs.readFileSync(path.join(run.dir, 'input_ledger.bin')));
+    }
+    assert.ok(!orderLogs[0].equals(orderLogs[1]));
 });
 
-test('capacity mode starts only once the whole load is queued', async (t) => {
+test('the wrapper exits when the worker goes away', async (t) => {
     const run = await startRun(t, 'examples/L4.cpp', 'capacity');
-    const flow = randomFlow(5000);
-    await run.waitFor('Probe 1 listening');
-    await send(run.port, flow);
-    await new Promise((r) => setTimeout(r, 500));
-    await send(run.port, [buildPoisonPillBuffer(1)]);
-    await run.waitFor('Probe 2 listening');
-
-    const metrics = parseEngineCsv(fs.readFileSync(path.join(run.dir, 'probe_1_metrics.txt'), 'utf8'));
-    assert.equal(metrics.orders_processed, flow.length);
-    assert.ok(metrics.processing_duration_ns < 400e6, 'time spent waiting for load was counted');
-    await runChild(VERIFIER, [run.dir, flow.length]);
+    await run.waitFor('[Wrapper] Ready');
+    run.stdin.end();
+    await run.exit;
 });

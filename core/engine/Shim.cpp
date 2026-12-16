@@ -21,12 +21,10 @@ Channel::Layout *g_channel = nullptr;
 uint64_t g_tail = 0;        // next slot to write
 uint64_t g_cached_head = 0; // last seen consumer position
 
-inline void Publish() { g_channel->tail.store(g_tail, std::memory_order_release); }
-
-// Messages become visible in one batch, at Done or when the ring fills up.
+// Messages become visible in one batch, with the answer or when the ring fills up.
 inline void Push(const Message &msg) {
   if (g_tail - g_cached_head >= Channel::kSlots) {
-    Publish();
+    g_channel->tail.store(g_tail, std::memory_order_release);
     while (g_tail - (g_cached_head = g_channel->head.load(std::memory_order_acquire)) >=
            Channel::kSlots)
       Channel::CpuRelax();
@@ -35,9 +33,10 @@ inline void Push(const Message &msg) {
   ++g_tail;
 }
 
-inline void Done(uint64_t id) {
-  Push({id, 0, 0, 0, 0, MessageKind::Done});
-  Publish();
+inline void Answer(uint64_t id) {
+  Channel::Answer &answer = g_channel->AnswerSlot(id);
+  answer.messages_end = g_tail;
+  answer.id.store(id, std::memory_order_release);
 }
 
 Channel::Layout *Attach(const char *name) {
@@ -76,7 +75,7 @@ int main() {
 
   ExchangeEngine *engine = CreateEngine();
   engine->Init();
-  Done(0);
+  Answer(0);
 
   const pid_t parent = getppid();
   uint64_t id = 1;
@@ -116,7 +115,7 @@ int main() {
     case Command::Exit:
       return 0;
     }
-    Done(id);
+    Answer(id);
     ++id;
   }
 }

@@ -10,7 +10,6 @@ const intEnv = (name, fallback) => {
 
 module.exports = {
     WORK_DIR: path.resolve(__dirname, '../data/jobs'),
-    CAPACITY_LOAD_BINARY: process.env.CAPACITY_LOAD_BINARY || path.join(BUILD_DIR, 'capacity_load'),
     VERIFIER_BINARY: process.env.VERIFIER_BINARY || path.join(BUILD_DIR, 'verifier'),
 
     SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'hft-sandbox',
@@ -41,6 +40,6 @@ module.exports = {
     // Runs stop early once the best few agree.
     CAPACITY_MIN_RUNS: 5,
     CAPACITY_MAX_RUNS: 12,
+    CAPACITY_RUN_TIMEOUT_MS: 30_000,
     PHASE1_DRAIN_TIMEOUT_MS: 120_000,
-    PROBE_FINISH_TIMEOUT_MS: 30_000,
 };

@@ -7,7 +7,7 @@ enum class OrderType : uint8_t {
   LIMIT = 1,
   MARKET = 2,
   CANCEL = 3,
-  POISON = 9, // Wire-only: ends the probe numbered in sequence_id
+  POISON = 9, // Sent by the worker once the bots are done
 };
 
 struct Order {

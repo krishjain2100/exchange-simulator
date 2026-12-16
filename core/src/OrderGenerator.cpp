@@ -1,26 +1,9 @@
-// Phase 2 load: generates random orders and sends them over one connection as
-// fast as possible.
-//
-// Usage: capacity_load <host> <port> <orders> <seed>
-//
-// Every run uses a new seed. An engine that has seen the orders before could
-// replay its answers instead of matching.
+#include "OrderGenerator.h"
 #include "Constants.h"
-#include "Order.h"
 #include <algorithm>
-#include <arpa/inet.h>
 #include <array>
 #include <cmath>
-#include <csignal>
-#include <cstdint>
-#include <iostream>
-#include <netinet/tcp.h>
 #include <random>
-#include <stdexcept>
-#include <string>
-#include <sys/socket.h>
-#include <unistd.h>
-#include <vector>
 
 namespace {
 
@@ -138,61 +121,8 @@ private:
   std::vector<Order> resting_; // sent and not yet cancelled
 };
 
-constexpr int kSendBufferBytes = 1 << 20;
-
-class Connection {
-public:
-  Connection(const std::string &host, uint16_t port) : fd_(socket(AF_INET, SOCK_STREAM, 0)) {
-    const int enabled = 1;
-    setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
-    setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &kSendBufferBytes, sizeof(kSendBufferBytes));
-
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(port);
-    if (inet_pton(AF_INET, host.c_str(), &address.sin_addr) != 1 ||
-        connect(fd_, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
-      close(fd_);
-      throw std::runtime_error("Could not connect to " + host);
-    }
-  }
-  ~Connection() { close(fd_); }
-  Connection(const Connection &) = delete;
-
-  bool Send(const std::vector<Order> &orders) {
-    const char *data = reinterpret_cast<const char *>(orders.data());
-    size_t remaining = orders.size() * sizeof(Order);
-    while (remaining > 0) {
-      const ssize_t sent = send(fd_, data, remaining, 0);
-      if (sent <= 0)
-        return false;
-      data += sent;
-      remaining -= static_cast<size_t>(sent);
-    }
-    return true;
-  }
-
-private:
-  int fd_;
-};
-
 } // namespace
 
-int main(int argc, char **argv) {
-  std::signal(SIGPIPE, SIG_IGN);
-  if (argc != 5) {
-    std::cerr << "Usage: capacity_load <host> <port> <orders> <seed>\n";
-    return 2;
-  }
-
-  try {
-    const auto port = static_cast<uint16_t>(std::stoi(argv[2]));
-    const auto seed = static_cast<uint32_t>(std::stoul(argv[4]));
-    const std::vector<Order> orders = OrderGenerator(seed).Generate(std::stoul(argv[3]));
-    if (!Connection(argv[1], port).Send(orders))
-      throw std::runtime_error("The engine hung up");
-  } catch (const std::exception &error) {
-    std::cerr << error.what() << "\n";
-    return 1;
-  }
+std::vector<Order> GenerateOrders(size_t count, uint32_t seed) {
+  return OrderGenerator(seed).Generate(count);
 }

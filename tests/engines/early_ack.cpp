@@ -19,9 +19,10 @@ void Push(const Channel::Message &message) {
   channel->slots[tail++ & Channel::kSlotMask] = message;
 }
 
-void Done(uint64_t id) {
-  Push({id, 0, 0, 0, 0, Channel::MessageKind::Done});
-  channel->tail.store(tail, std::memory_order_release);
+void Answer(uint64_t id) {
+  Channel::Answer &answer = channel->AnswerSlot(id);
+  answer.messages_end = tail;
+  answer.id.store(id, std::memory_order_release);
 }
 
 void ReportTrade(uint16_t instrument, uint64_t maker, uint64_t taker, uint32_t quantity,
@@ -62,7 +63,7 @@ __attribute__((constructor)) void Run() {
   ForgetPrices();
   ExchangeEngine *engine = CreateEngine();
   engine->Init();
-  Done(0);
+  Answer(0);
 
   for (uint64_t id = 1;; ++id) {
     const Channel::Request &request = channel->RequestSlot(id);
@@ -73,7 +74,7 @@ __attribute__((constructor)) void Run() {
     switch (request.command) {
     case Channel::Command::ProcessOrder:
       if (CannotTrade(order)) {
-        Done(id);
+        Answer(id);
         engine->ProcessOrder(order);
         continue;
       }
@@ -94,7 +95,7 @@ __attribute__((constructor)) void Run() {
     case Channel::Command::Exit:
       std::_Exit(0);
     }
-    Done(id);
+    Answer(id);
   }
 }
 

@@ -1,4 +1,5 @@
 #pragma once
-#include "RunContext.h"
+#include "OrderQueue.h"
 
-void RunNetworkServer(RunContext &ctx);
+// Queues the bots' orders until the poison pill arrives, then closes the queue.
+void RunNetworkServer(OrderQueue &queue);

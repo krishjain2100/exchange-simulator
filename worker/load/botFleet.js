@@ -4,7 +4,7 @@ const { botQueueKey } = require('../../shared/jobQueue');
 const { PlatformError } = require('../errors');
 const { FLEET_BOTS, FLEET_SHARDS, FLEET_TIMEOUT_MS } = require('../config');
 
-const POLL_MS = 200;
+const POLL_MS = 50;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const queueTickets = (client, ticket) => Promise.all(

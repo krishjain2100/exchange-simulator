@@ -350,63 +350,154 @@ main {
 }
 
 .runError {
-  margin: 0 0 16px;
+  margin: 0;
   color: var(--bad);
   font: 0.8125rem/1.5 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.runError:last-child,
-.runError:has(+ .detailGroups:empty) {
-  margin-bottom: 0;
-}
-
-/* One row per phase: what it is on the left, its numbers on the right. */
-.detailGroup {
-  display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
-  gap: 8px 32px;
-}
-
-.detailGroup + .detailGroup {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
-
-.detailGroup h3 {
-  margin: 0;
-  font-size: 0.9375rem;
-}
-
-.detailGroup p,
 .detailNote {
   margin: 0;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
 
-.detailGroups:not(:empty) + .detailNote {
-  margin-top: 14px;
-}
-
-.detailGroup dl {
+.phases {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px 16px;
+  grid-template-columns: 190px minmax(0, 1fr);
+}
+
+.phase + .phase {
+  padding-left: 28px;
+  border-left: 1px solid var(--line);
+}
+
+.phase h3 {
+  margin: 0 0 14px;
+  font-size: 0.9375rem;
+}
+
+.verdict {
+  margin-left: 6px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.verdict.passed { color: var(--good); }
+.verdict.failed { color: var(--bad); }
+.verdict.checking { color: var(--muted); }
+
+.counts {
+  display: grid;
+  gap: 10px;
   margin: 0;
 }
 
-.detailGroup dt {
+.counts dt,
+.chart h4 {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+
+.counts dd {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 40px;
+}
+
+.chart h4 {
+  margin: 0 0 8px;
+}
+
+.chart p {
+  margin: 8px 0 0;
   color: var(--muted);
   font-size: 0.8125rem;
 }
 
-.detailGroup dd {
+.runBars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 72px;
+  margin: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  list-style: none;
+}
+
+/* The whole column reacts to the pointer, not just the bar. */
+.runBars li {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  max-width: 48px;
+  height: 100%;
+}
+
+.runBars span {
+  width: 100%;
+  border-radius: 4px 4px 0 0;
+  background: color-mix(in srgb, var(--accent) 35%, var(--sunken));
+}
+
+.runBars .best span {
+  background: var(--accent);
+}
+
+.runBars li:hover::after {
+  content: attr(data-label);
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  z-index: 1;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.latencyBars {
+  display: grid;
+  align-content: space-between;
+  height: 72px;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.latencyBars div {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 64px;
+  gap: 12px;
+  align-items: center;
+}
+
+.latencyBars dt {
+  color: var(--muted);
+}
+
+.latencyBars dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  text-align: right;
+}
+
+.latencyBars span {
+  height: 8px;
+  border-radius: 0 4px 4px 0;
+  background: var(--accent);
 }
 
 @media (max-width: 860px) {
@@ -423,12 +514,20 @@ main {
     grid-area: 1 / 2;
   }
 
-  .detailGroup {
+  .phases,
+  .charts {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .detailGroup dl {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .phase + .phase {
+    margin-top: 16px;
+    padding: 16px 0 0;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

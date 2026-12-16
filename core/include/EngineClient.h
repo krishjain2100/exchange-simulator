@@ -36,8 +36,7 @@ public:
 private:
   void Send(Channel::Command command, uint32_t instrument, const Order &order);
   Status Await(Channel::MessageKind expected, size_t max_messages, uint64_t timeout_ns);
-  bool WaitForMessage(uint64_t &deadline, uint64_t timeout_ns);
-  Channel::Message TakeMessage();
+  Status TakeMessages(uint64_t end, Channel::MessageKind expected, size_t max_messages);
   uint32_t &MaxTrades(uint64_t id) { return max_trades_[id % Channel::kMaxOutstanding]; }
 
   Channel::Layout *channel_ = nullptr;
@@ -48,6 +47,5 @@ private:
   uint64_t last_id_ = 0;   // last request sent
   uint64_t oldest_id_ = 0; // oldest request without an answer
   uint64_t head_ = 0;      // messages taken
-  uint64_t tail_ = 0;      // messages known to be published
   std::array<uint32_t, Channel::kMaxOutstanding> max_trades_{}; // per waiting order
 };

@@ -2,8 +2,8 @@
 // Shared-memory channel between the trusted wrapper and the contestant engine.
 //
 // The two sides run in separate processes (and separate containers). Requests are
-// numbered from 1 and answered in order: zero or more messages, then a DONE that
-// echoes the request id. Up to kMaxOutstanding requests may be waiting at once.
+// numbered from 1 and answered in order: zero or more messages, then an answer
+// that says where they end. Up to kMaxOutstanding requests may be waiting at once.
 //
 // The contestant can write anything, anywhere in this mapping. The wrapper must
 // therefore keep its own state in private memory and validate all it reads.
@@ -25,9 +25,8 @@ constexpr size_t kSlots = 1 << 14;
 constexpr size_t kSlotMask = kSlots - 1;
 
 enum class Command : uint32_t { ProcessOrder = 1, Clear = 2, GetRestingOrders = 3, Exit = 4 };
-enum class MessageKind : uint16_t { Done = 1, Trade = 2, Resting = 3 };
+enum class MessageKind : uint16_t { Trade = 1, Resting = 2 };
 
-// DONE:    a = request id
 // TRADE:   a = maker seq, b = taker seq, c = price, d = quantity
 // RESTING: a = seq, b = price, c = client << 32 | side << 8 | type, d = quantity
 struct Message {
@@ -49,13 +48,24 @@ struct alignas(64) Request {
 };
 static_assert(sizeof(Request) == 64, "Request must be one cache line");
 
+// The id is written last (release). The answers to all waiting requests share one
+// cache line, so an order without trades costs a single transfer back.
+struct Answer {
+  std::atomic<uint64_t> id;
+  uint64_t messages_end; // position after the request's last message
+};
+static_assert(sizeof(Answer) * kMaxOutstanding == 64, "Answers must fit in one cache line");
+
 struct Layout {
-  Request requests[kMaxOutstanding];        // wrapper writes
-  alignas(64) std::atomic<uint64_t> head;   // wrapper writes: messages consumed
-  alignas(64) std::atomic<uint64_t> tail;   // engine writes: messages published
-  alignas(64) Message slots[kSlots];        // engine writes
+  Request requests[kMaxOutstanding];           // wrapper writes
+  alignas(64) Answer answers[kMaxOutstanding]; // engine writes
+  alignas(64) std::atomic<uint64_t> head;      // wrapper writes: messages consumed
+  // Engine writes, only when one request fills every slot: messages published.
+  alignas(64) std::atomic<uint64_t> tail;
+  alignas(64) Message slots[kSlots];           // engine writes
 
   Request &RequestSlot(uint64_t id) { return requests[id & (kMaxOutstanding - 1)]; }
+  Answer &AnswerSlot(uint64_t id) { return answers[id & (kMaxOutstanding - 1)]; }
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free,

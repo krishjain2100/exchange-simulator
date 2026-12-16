@@ -10,7 +10,9 @@
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <string>
 #include <sys/socket.h>
@@ -24,7 +26,6 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 constexpr auto kLoadDuration = 5s;
-constexpr auto kConnectInterval = 1500us;
 constexpr int kConnectAttempts = 5;
 
 constexpr uint64_t kBasePrice = 10000;
@@ -49,7 +50,6 @@ int g_copies = 1;
 std::atomic<bool> g_stop{false};
 std::atomic<uint64_t> g_next_sequence{1};
 std::atomic<uint64_t> g_orders_sent{0};
-std::atomic<int> g_connect_failures{0};
 std::atomic<bool> g_connection_dropped{false};
 
 uint64_t MidPrice(uint16_t instrument) { return kBasePrice * instrument; }
@@ -84,11 +84,8 @@ public:
   // `fleet_rate` is the orders per second for all copies of this bot together.
   Session(uint32_t client_id, int fleet_rate)
       : fd_(Connect()), client_id_(client_id), rng_(std::random_device{}()),
-        interval_(fleet_rate == kUnpaced ? 0ns : std::chrono::nanoseconds(1s) * g_copies / fleet_rate),
-        next_send_(Clock::now()) {
-    if (fd_ < 0)
-      g_connect_failures.fetch_add(1);
-  }
+        interval_(fleet_rate == kUnpaced ? 0ns
+                                         : std::chrono::nanoseconds(1s) * g_copies / fleet_rate) {}
   ~Session() {
     if (fd_ >= 0)
       close(fd_);
@@ -96,7 +93,9 @@ public:
   Session(const Session &) = delete;
   Session &operator=(const Session &) = delete;
 
-  bool Running() const { return fd_ >= 0 && !g_stop.load(std::memory_order_relaxed); }
+  bool IsConnected() const { return fd_ >= 0; }
+  bool Running() const { return !g_stop.load(std::memory_order_relaxed); }
+  uint32_t ClientId() const { return client_id_; }
 
   SentOrder Limit(uint16_t instrument, Side side, uint64_t price, uint32_t quantity) {
     const Order order = NewOrder(OrderType::LIMIT, instrument, side, price, quantity);
@@ -142,7 +141,7 @@ private:
   }
 
   void Send(const Order &order) {
-    if (fd_ < 0 || g_connection_dropped.load(std::memory_order_relaxed))
+    if (g_connection_dropped.load(std::memory_order_relaxed))
       return;
     if (send(fd_, &order, sizeof(order), 0) != static_cast<ssize_t>(sizeof(order))) {
       // The engine hung up. The run is lost, so stop every bot.
@@ -167,15 +166,14 @@ private:
   uint32_t client_id_;
   std::mt19937_64 rng_;
   std::chrono::nanoseconds interval_;
-  Clock::time_point next_send_;
+  Clock::time_point next_send_; // set by the first order
 };
 
 // --- Bots --------------------------------------------------------------------
 
 // Keeps a ladder of bids and asks around a drifting price.
-void MarketMaker(uint32_t client_id) {
-  Session session(client_id, 9000);
-  const auto instrument = static_cast<uint16_t>(client_id % 10);
+void MarketMaker(Session &session) {
+  const auto instrument = static_cast<uint16_t>(session.ClientId() % 10);
   uint64_t mid = MidPrice(instrument);
   std::vector<SentOrder> resting;
   auto last_refresh = Clock::now();
@@ -199,8 +197,7 @@ void MarketMaker(uint32_t client_id) {
 }
 
 // Crosses the spread, sometimes with a market order that sweeps many levels.
-void AggressiveTaker(uint32_t client_id) {
-  Session session(client_id, 7000);
+void AggressiveTaker(Session &session) {
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     const uint64_t mid = MidPrice(instrument);
@@ -215,9 +212,8 @@ void AggressiveTaker(uint32_t client_id) {
 }
 
 // Cancels orders that never existed, that exist, and that are already gone.
-void CancelSpammer(uint32_t client_id) {
+void CancelSpammer(Session &session) {
   constexpr uint64_t kUnusedSequence = 1ULL << 60;
-  Session session(client_id, 7000);
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     session.Cancel({kUnusedSequence + session.Random(0, 1'000'000), instrument, Side::BUY});
@@ -231,8 +227,7 @@ void CancelSpammer(uint32_t client_id) {
 }
 
 // Tries to trade with itself, which engines must refuse.
-void WashTrader(uint32_t client_id) {
-  Session session(client_id, 5000);
+void WashTrader(Session &session) {
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     const uint64_t mid = MidPrice(instrument);
@@ -243,8 +238,7 @@ void WashTrader(uint32_t client_id) {
 }
 
 // Sends orders far from the market, with the occasional duplicate.
-void Flooder(uint32_t client_id) {
-  Session session(client_id, 10000);
+void Flooder(Session &session) {
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     const Side side = session.RandomSide();
@@ -257,8 +251,7 @@ void Flooder(uint32_t client_id) {
 }
 
 // Stacks many price levels and cancels old ones in bulk.
-void Layerer(uint32_t client_id) {
-  Session session(client_id, 7000);
+void Layerer(Session &session) {
   std::vector<SentOrder> resting;
   auto last_cancel = Clock::now();
 
@@ -281,8 +274,7 @@ void Layerer(uint32_t client_id) {
 }
 
 // Places and cancels the same quote over and over, one tick further each time.
-void HotQuoter(uint32_t client_id) {
-  Session session(client_id, 9000);
+void HotQuoter(Session &session) {
   while (session.Running()) {
     const uint16_t instrument = session.RandomInstrument();
     const uint64_t mid = MidPrice(instrument);
@@ -295,8 +287,7 @@ void HotQuoter(uint32_t client_id) {
 }
 
 // Stays quiet, then sends several hundred orders as fast as possible.
-void BurstInjector(uint32_t client_id) {
-  Session session(client_id, kUnpaced);
+void BurstInjector(Session &session) {
   while (session.Running()) {
     std::this_thread::sleep_for(40ms);
     const uint64_t burst = std::max<uint64_t>(1, session.Random(400, 800) / g_copies);
@@ -311,21 +302,22 @@ void BurstInjector(uint32_t client_id) {
 // --- Fleet -------------------------------------------------------------------
 
 struct BotKind {
-  void (*run)(uint32_t client_id);
+  void (*trade)(Session &session);
+  int fleet_rate; // orders per second for all copies together
   uint32_t client_base;
   uint32_t count;
 };
 
 constexpr BotKind kBotKinds[] = {
-    {MarketMaker, 100, NUM_INSTRUMENTS}, // client id % 10 picks the instrument
-    {MarketMaker, 200, NUM_INSTRUMENTS},
-    {AggressiveTaker, 300, 4},
-    {CancelSpammer, 400, 4},
-    {WashTrader, 500, 2},
-    {Flooder, 600, 4},
-    {Layerer, 700, 4},
-    {HotQuoter, 800, 4},
-    {BurstInjector, 900, 4},
+    {MarketMaker, 9000, 100, NUM_INSTRUMENTS}, // client id % 10 picks the instrument
+    {MarketMaker, 9000, 200, NUM_INSTRUMENTS},
+    {AggressiveTaker, 7000, 300, 4},
+    {CancelSpammer, 7000, 400, 4},
+    {WashTrader, 5000, 500, 2},
+    {Flooder, 10000, 600, 4},
+    {Layerer, 7000, 700, 4},
+    {HotQuoter, 9000, 800, 4},
+    {BurstInjector, kUnpaced, 900, 4},
 };
 constexpr uint32_t kClientsPerCopy = 1000;
 
@@ -334,6 +326,39 @@ int BotsPerCopy() {
   for (const BotKind &kind : kBotKinds)
     total += static_cast<int>(kind.count);
   return total;
+}
+
+struct Bot {
+  void (*trade)(Session &session);
+  std::unique_ptr<Session> session;
+};
+
+// One at a time: a thousand simultaneous connects overflow accept queues on the
+// way to the engine.
+std::vector<Bot> ConnectBots(int copies) {
+  std::vector<Bot> bots;
+  for (int copy = 0; copy < copies; ++copy) {
+    const uint32_t first_client =
+        static_cast<uint32_t>(g_options.shard * copies + copy) * kClientsPerCopy;
+    for (const BotKind &kind : kBotKinds) {
+      for (uint32_t i = 1; i <= kind.count; ++i) {
+        const uint32_t client_id = first_client + kind.client_base + i;
+        bots.push_back({kind.trade, std::make_unique<Session>(client_id, kind.fleet_rate)});
+      }
+    }
+  }
+  return bots;
+}
+
+void TradeTogether(const std::vector<Bot> &bots) {
+  std::vector<std::thread> threads;
+  for (const Bot &bot : bots)
+    threads.emplace_back(bot.trade, std::ref(*bot.session));
+
+  std::this_thread::sleep_for(kLoadDuration);
+  g_stop.store(true);
+  for (std::thread &thread : threads)
+    thread.join();
 }
 
 FleetOptions ParseOptions(int argc, char **argv) {
@@ -366,28 +391,15 @@ int main(int argc, char **argv) {
             << copies_here * BotsPerCopy() << " bots → " << g_options.host << ":"
             << g_options.port << std::endl;
 
-  std::vector<std::thread> bots;
-  for (int copy = 0; copy < copies_here; ++copy) {
-    const uint32_t first_client =
-        static_cast<uint32_t>(g_options.shard * copies_here + copy) * kClientsPerCopy;
-    for (const BotKind &kind : kBotKinds) {
-      for (uint32_t i = 1; i <= kind.count; ++i) {
-        bots.emplace_back(kind.run, first_client + kind.client_base + i);
-        // A thousand simultaneous connects overflow accept queues on the way
-        // to the engine, which then shows up as dropped connections.
-        std::this_thread::sleep_for(kConnectInterval);
-      }
-    }
-  }
-
-  std::this_thread::sleep_for(kLoadDuration);
-  g_stop.store(true);
-  for (std::thread &bot : bots)
-    bot.join();
+  const std::vector<Bot> bots = ConnectBots(copies_here);
+  const auto connect_failures = std::count_if(
+      bots.begin(), bots.end(), [](const Bot &bot) { return !bot.session->IsConnected(); });
+  if (connect_failures == 0)
+    TradeTogether(bots);
 
   // Parsed by bot_worker.js.
   std::cout << "[Fleet] Result: sent=" << g_orders_sent.load()
-            << " connect_failures=" << g_connect_failures.load()
+            << " connect_failures=" << connect_failures
             << " dropped=" << g_connection_dropped.load() << std::endl;
   return 0;
 }
