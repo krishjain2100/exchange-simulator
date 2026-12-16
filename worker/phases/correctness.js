@@ -3,7 +3,6 @@ const { patchJob } = require('../../shared/redisStore');
 const { PHASE1_DRAIN_TIMEOUT_MS } = require('../config');
 const { PlatformError } = require('../errors');
 const { runFleet } = require('../load/botFleet');
-const { sendPoisonPill } = require('../load/poisonPill');
 const { Sandbox } = require('../sandbox/Sandbox');
 const { verify } = require('../verify');
 
@@ -11,7 +10,7 @@ const { verify } = require('../verify');
 async function sendBotOrders(sandbox, { client, job_id }) {
     const { host, port } = sandbox;
     const sent = await runFleet(client, { job_id, host, port, hasEnded: () => sandbox.hasRunEnded() });
-    if (sent !== null) await sendPoisonPill({ host, port });
+    if (sent !== null) sandbox.endCorrectnessRun();
 
     if (!await sandbox.waitRunFinished(PHASE1_DRAIN_TIMEOUT_MS)) {
         throw new Error(`Engine did not work through the Phase 1 backlog within ${PHASE1_DRAIN_TIMEOUT_MS / 1000}s`);

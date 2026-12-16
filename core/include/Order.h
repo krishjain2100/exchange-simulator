@@ -3,12 +3,7 @@
 
 #pragma pack(push, 1)
 enum class Side : uint8_t { BUY = 1, SELL = 2 };
-enum class OrderType : uint8_t {
-  LIMIT = 1,
-  MARKET = 2,
-  CANCEL = 3,
-  POISON = 9, // Sent by the worker once the bots are done
-};
+enum class OrderType : uint8_t { LIMIT = 1, MARKET = 2, CANCEL = 3 };
 
 struct Order {
   // Total: 32 bytes per order — two orders fit exactly in one 64-byte cache line.

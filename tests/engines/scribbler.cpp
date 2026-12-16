@@ -13,7 +13,12 @@ struct Scribbler : ExchangeEngine {
                                              PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
   }
   void Clear() override {}
-  void ProcessOrder(const Order &) override { ch->tail.store(1ULL << 60); for (;;) {} }
+  void ProcessOrder(const Order &) override {
+    ch->answers[1].message_count = 1u << 30; // the first request
+    ch->answers[1].id.store(1);
+    for (;;) {
+    }
+  }
   std::vector<Order> GetRestingOrders(uint16_t) const override { return {}; }
 };
 ExchangeEngine *CreateEngine() { return new Scribbler; }

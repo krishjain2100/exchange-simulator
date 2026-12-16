@@ -6,7 +6,6 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
-const { buildPoisonPillBuffer } = require('../worker/load/poisonPill');
 const { runChild } = require('../worker/runChild');
 const { parseEngineCsv } = require('../shared/jobMetrics');
 
@@ -104,7 +103,7 @@ async function correctness(t, engine, flow = randomFlow(20000)) {
     const run = await startRun(t, engine, 'correctness');
     await run.waitFor('[Wrapper] Ready');
     await send(run.port, flow);
-    await send(run.port, [buildPoisonPillBuffer()]);
+    run.stdin.write('done\n');
     await run.exit;
     run.metrics = readMetrics(run);
     run.sent = flow.length;
@@ -120,6 +119,12 @@ for (const level of ['L1', 'L2', 'L3', 'L4', 'L5']) {
         await runChild(VERIFIER, [run.dir, run.sent]);
     });
 }
+
+test('an engine can match on two threads', async (t) => {
+    const run = await correctness(t, 'tests/engines/two_threads.cpp');
+    assert.equal(run.metrics.orders_processed, run.sent);
+    await runChild(VERIFIER, [run.dir, run.sent]);
+});
 
 test('an engine that does nothing is rejected', async (t) => {
     const run = await correctness(t, 'tests/engines/noop.cpp');
@@ -151,24 +156,26 @@ test('the verifier rejects empty and incomplete order logs', async (t) => {
     await assert.rejects(runChild(VERIFIER, [run.dir]), /order log is empty/);
 });
 
-test('each capacity run uses new orders and gives correct results', async (t) => {
-    const run = await startRun(t, 'examples/L4.cpp', 'capacity');
-    await run.waitFor('[Wrapper] Ready');
+for (const engine of ['examples/L4.cpp', 'tests/engines/two_threads.cpp', 'tests/engines/look_ahead.cpp']) {
+    test(`each capacity run uses new orders and gives correct results: ${path.basename(engine)}`, async (t) => {
+        const run = await startRun(t, engine, 'capacity');
+        await run.waitFor('[Wrapper] Ready');
 
-    const orderLogs = [];
-    for (const number of [1, 2]) {
-        run.stdin.write('100000\n');
-        await run.waitFor(`Run ${number} finished`);
-        const metrics = readMetrics(run);
-        assert.equal(metrics.shutdown_reason, 'graceful');
-        assert.equal(metrics.orders_processed, 100000);
-        assert.ok(metrics.trades_executed > 100);
-        assert.ok(metrics.p50 > 0 && metrics.p99 >= metrics.p50);
-        await runChild(VERIFIER, [run.dir, 100000]);
-        orderLogs.push(fs.readFileSync(path.join(run.dir, 'input_ledger.bin')));
-    }
-    assert.ok(!orderLogs[0].equals(orderLogs[1]));
-});
+        const orderLogs = [];
+        for (const number of [1, 2]) {
+            run.stdin.write('100000\n');
+            await run.waitFor(`Run ${number} finished`);
+            const metrics = readMetrics(run);
+            assert.equal(metrics.shutdown_reason, 'graceful');
+            assert.equal(metrics.orders_processed, 100000);
+            assert.ok(metrics.trades_executed > 100);
+            assert.ok(metrics.p50 > 0 && metrics.p99 >= metrics.p50);
+            await runChild(VERIFIER, [run.dir, 100000]);
+            orderLogs.push(fs.readFileSync(path.join(run.dir, 'input_ledger.bin')));
+        }
+        assert.ok(!orderLogs[0].equals(orderLogs[1]));
+    });
+}
 
 test('the wrapper exits when the worker goes away', async (t) => {
     const run = await startRun(t, 'examples/L4.cpp', 'capacity');

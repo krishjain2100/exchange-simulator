@@ -1,11 +1,11 @@
 #include "NetworkServer.h"
 #include "Clock.h"
-#include "OrderParser.h"
 #include "Poller.h"
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <iostream>
 #include <netinet/in.h>
@@ -20,8 +20,14 @@ constexpr int kDefaultPort = 8080;
 constexpr int kListenBacklog = 4096;
 constexpr int kPollTimeoutMs = 100;
 constexpr size_t kReceiveBytes = 16 * 1024;
-// After the poison pill, how long a silent connection may hold up the end.
+// Once the bots are done, how long a silent connection may hold up the end.
 constexpr uint64_t kDrainGraceNs = 2 * kNanosPerSecond;
+
+static_assert(sizeof(Order) == 32, "Orders are sent as 32-byte frames");
+
+bool IsOrderType(OrderType type) {
+  return type == OrderType::LIMIT || type == OrderType::MARKET || type == OrderType::CANCEL;
+}
 
 int PortFromEnv() {
   const char *port = std::getenv("HFT_PORT");
@@ -67,8 +73,9 @@ public:
   }
 
   void Run() {
-    if (!poller_.IsValid() || !poller_.Watch(listen_fd_)) {
-      perror("[Wrapper ERROR] Could not watch the listening socket");
+    if (!poller_.IsValid() || !poller_.Watch(listen_fd_) ||
+        !poller_.Watch(STDIN_FILENO)) {
+      perror("[Wrapper ERROR] Could not watch for orders");
       return;
     }
 
@@ -81,6 +88,8 @@ public:
       for (const int fd : ready_fds) {
         if (fd == listen_fd_)
           AcceptClients();
+        else if (fd == STDIN_FILENO)
+          bots_are_done_ = true; // or the worker is gone
         else
           ReadFrom(fd);
       }
@@ -140,23 +149,16 @@ private:
   }
 
   void HandleFrame(const char *frame) {
-    const ParsedMessage message = ParseOrderFrame(frame, sizeof(Order));
-    switch (message.kind) {
-    case ParsedMessage::Kind::Order:
-      queue_.Push(message.order);
-      break;
-    case ParsedMessage::Kind::PoisonPill:
-      draining_ = true;
-      break;
-    case ParsedMessage::Kind::Invalid:
-      break;
-    }
+    Order order;
+    std::memcpy(&order, frame, sizeof(Order));
+    if (IsOrderType(order.type))
+      queue_.Push(order);
   }
 
-  // The pill can overtake orders still in flight on other connections, so wait
+  // Orders can still be in flight when the worker says the bots are done, so wait
   // for every client to hang up before ending the run.
   bool IsDrained() const {
-    return draining_ &&
+    return bots_are_done_ &&
            (clients_.empty() || MonotonicNowNs() - last_data_ns_ >= kDrainGraceNs);
   }
 
@@ -164,7 +166,7 @@ private:
   OrderQueue &queue_;
   Poller poller_;
   std::unordered_map<int, std::vector<char>> clients_; // fd -> unparsed bytes
-  bool draining_ = false;
+  bool bots_are_done_ = false;
   uint64_t last_data_ns_ = 0;
 };
 

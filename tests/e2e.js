@@ -8,6 +8,8 @@ const BASE = process.argv[2] || 'http://localhost:3000';
 const ROOT = path.resolve(__dirname, '..');
 const CASES = [
     { name: 'forger', file: 'tests/engines/forger.cpp', status: 'failed', error: /before the load started/ },
+    { name: 'two-threads', file: 'tests/engines/two_threads.cpp', status: 'passed' },
+    { name: 'look-ahead', file: 'tests/engines/look_ahead.cpp', status: 'passed' },
     { name: 'noop', file: 'tests/engines/noop.cpp', status: 'failed', error: /Wrong results: .*Trade count mismatch/ },
     { name: 'crash', file: 'tests/engines/crash.cpp', status: 'failed', error: /segmentation fault/ },
     { name: 'scribbler', file: 'tests/engines/scribbler.cpp', status: 'failed', error: /impossible results/ },

@@ -16,7 +16,7 @@ using Channel::MessageKind;
 
 namespace {
 
-constexpr uint32_t kSpinsPerClockCheck = 1024;
+constexpr uint32_t kSpinsPerCheck = 1024;
 constexpr uint32_t kSpinsBeforeYield = 64 * 1024;
 constexpr uint64_t kNoAnswer = ~0ULL;
 
@@ -62,41 +62,53 @@ bool EngineClient::Create(const std::string &name) {
 
 void EngineClient::Send(Command command, uint32_t instrument, const Order &order) {
   ++last_id_;
-  Channel::Request &request = channel_->RequestSlot(last_id_);
-  request.command = command;
-  request.instrument = instrument;
-  request.order = order;
-  request.id.store(last_id_, std::memory_order_release);
+  channel_->RequestSlot(last_id_).Write(last_id_, command, instrument, order, has_two_threads_);
 }
 
-EngineClient::Status EngineClient::TakeMessages(uint64_t end, MessageKind expected,
-                                                size_t max_messages) {
-  const uint64_t count = end - head_;
+EngineClient::Status EngineClient::TakeMessages(uint32_t thread, uint64_t count,
+                                                MessageKind expected, size_t max_messages) {
   if (count > Channel::kSlots || messages_.size() + count > max_messages)
     return Status::ProtocolViolation;
-  for (; head_ != end; ++head_) {
+  Channel::Lane &lane = channel_->lanes[thread];
+  uint64_t &head = heads_[thread];
+  for (const uint64_t end = head + count; head != end; ++head) {
     // A copy, because the engine can still change the slot.
     Message message;
-    std::memcpy(&message, &channel_->slots[head_ & Channel::kSlotMask], sizeof(message));
+    std::memcpy(&message, &lane.slots[head & Channel::kSlotMask], sizeof(message));
     if (message.kind != expected)
       return Status::ProtocolViolation;
     messages_.push_back(message);
   }
-  channel_->head.store(head_, std::memory_order_release);
+  lane.head.store(head, std::memory_order_release);
   return Status::Ok;
 }
 
-// Spins until the oldest request is answered, and collects its messages. The
-// clock is only read now and then, which keeps it out of the fast path.
+// A request with more messages than slots, such as a large book, can only finish
+// if some are taken early. Messages of later requests are left alone.
+EngineClient::Status EngineClient::TakeEarlyMessages(MessageKind expected, size_t max_messages) {
+  for (uint32_t thread = 0; thread < Channel::kMaxThreads; ++thread) {
+    const Channel::Lane &lane = channel_->lanes[thread];
+    const uint64_t tail = lane.tail.load(std::memory_order_acquire);
+    if (tail <= heads_[thread] || lane.full_request.load() != oldest_id_)
+      continue;
+    const Status status = TakeMessages(thread, tail - heads_[thread], expected, max_messages);
+    if (status != Status::Ok)
+      return status;
+  }
+  return Status::Ok;
+}
+
+// Spins until the oldest request is answered, and collects its messages. Most
+// answers arrive within a few spins, so everything else is only done now and then.
 EngineClient::Status EngineClient::Await(MessageKind expected, size_t max_messages,
                                          uint64_t timeout_ns) {
   messages_.clear();
-  Channel::Answer &answer = channel_->AnswerSlot(oldest_id_);
+  const Channel::Answer &answer = channel_->AnswerSlot(oldest_id_);
   uint64_t deadline = 0;
 
   for (uint32_t spins = 1; answer.id.load(std::memory_order_acquire) != oldest_id_; ++spins) {
     Channel::CpuRelax();
-    if (spins % kSpinsPerClockCheck != 0)
+    if (spins % kSpinsPerCheck != 0)
       continue;
 
     const uint64_t now = MonotonicNowNs();
@@ -104,25 +116,30 @@ EngineClient::Status EngineClient::Await(MessageKind expected, size_t max_messag
       deadline = now + timeout_ns;
     if (now >= deadline)
       return Status::Timeout;
-    // A request with more messages than slots waits for some to be taken.
-    const uint64_t tail = channel_->tail.load(std::memory_order_acquire);
-    if (tail > head_) {
-      const Status status = TakeMessages(tail, expected, max_messages);
-      if (status != Status::Ok)
-        return status;
-    }
+    const Status status = TakeEarlyMessages(expected, max_messages);
+    if (status != Status::Ok)
+      return status;
     if (spins >= kSpinsBeforeYield)
       sched_yield();
   }
-
   ++oldest_id_;
-  const uint64_t end = answer.messages_end;
-  return end == head_ ? Status::Ok : TakeMessages(end, expected, max_messages);
+
+  // Read once: the engine can change them at any time.
+  const uint32_t thread = answer.thread.load(std::memory_order_relaxed);
+  const uint32_t count = answer.message_count.load(std::memory_order_relaxed);
+  if (thread >= Channel::kMaxThreads || count < messages_.size())
+    return Status::ProtocolViolation;
+  const size_t remaining = count - messages_.size();
+  return remaining == 0 ? Status::Ok
+                        : TakeMessages(thread, remaining, expected, max_messages);
 }
 
 // The engine announces itself by answering request 0, which is never sent.
 EngineClient::Status EngineClient::WaitReady(uint64_t timeout_ns) {
-  return Await(MessageKind::Trade, 0, timeout_ns);
+  const Status status = Await(MessageKind::Trade, 0, timeout_ns);
+  // Not checked: an engine that lies about this only garbles its own orders.
+  has_two_threads_ = channel_->engine_threads.load() > 1;
+  return status;
 }
 
 void EngineClient::SendOrder(const Order &order) {

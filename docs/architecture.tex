@@ -1,6 +1,6 @@
-\documentclass[11pt,a4paper]{article}
+\documentclass[10pt,a4paper]{article}
 
-\usepackage[margin=2.4cm,top=2.1cm,bottom=2.1cm]{geometry}
+\usepackage[margin=2.4cm,top=2cm,bottom=2cm]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
 \usepackage{microtype}
@@ -109,7 +109,8 @@ through three stages, and stops at the first one it fails:
 
 \section{Writing an engine}
 
-An engine implements \code{ExchangeEngine} and defines \code{CreateEngine()}:
+An engine implements \code{ExchangeEngine} and defines \code{CreateEngine()},
+which returns a new one:
 
 \begin{lstlisting}
 class ExchangeEngine {
@@ -118,13 +119,14 @@ public:
   virtual void Clear() = 0;                            // empty every book
   virtual void ProcessOrder(const Order &order) = 0;
   virtual std::vector<Order> GetRestingOrders(uint16_t instrument_id) const = 0;
-};
 
-ExchangeEngine *CreateEngine();
+  virtual uint32_t Threads() const { return 1; }       // optional, 1 or 2
+  virtual uint32_t ThreadFor(const Order &order) const { return 0; }
+};
 \end{lstlisting}
 
-\code{ProcessOrder()} is called for one order at a time, and must call
-\code{Telemetry::ReportTrade()} for every fill before it returns. The rules:
+\code{ProcessOrder()} must call \code{Telemetry::ReportTrade()} for every fill before
+it returns. The rules:
 
 \begin{itemize}
   \item Match on price first, then on arrival order. Orders don't always arrive in
@@ -137,6 +139,19 @@ ExchangeEngine *CreateEngine();
 \end{itemize}
 
 There are four instruments, numbered from 1, and prices stay below 65,536.
+
+Two optional features can make an engine faster:
+
+\begin{itemize}
+  \item \textbf{Two threads.} If \code{Threads()} returns 2, the judge calls
+        \code{ProcessOrder()} from two threads at once. \code{ThreadFor()} picks the
+        thread for each order, and each thread gets its orders in sequence. The
+        threads must not share data that changes, so the usual split is by instrument.
+  \item \textbf{Looking ahead.} \code{LookAhead::Peek(n, order)} copies the order
+        \code{n} places after the current one, up to 63. An engine can use it to load
+        the data an order will need before its turn comes. Orders only queue up in the
+        capacity phase, so it returns false in the correctness phase.
+\end{itemize}
 
 \section{Correctness phase}
 
@@ -189,15 +204,19 @@ in its own memory and only then starts the clock. No network is involved, so nei
 generating nor delivering an order can affect the score. The same list is what the
 verifier replays afterwards.
 
-During the run, the judge keeps up to four orders waiting in front of the engine, so
-the engine moves straight from one to the next and never waits for the judge. The four
-answers share one cache line, so an order that makes no trades costs a single small
-transfer in each direction.
+During the run, the judge keeps up to 64 orders waiting in shared memory, so the engine
+moves straight from one to the next. An order that makes no trades costs one
+cache line on the way in and a 16-byte answer on the way back.
 
 An order's latency runs from the previous answer to its own. Answering early
-therefore gains nothing: unfinished work delays the next answer. The judge reads the
-CPU's time counter, which takes well under a nanosecond, and converts it to
-nanoseconds once the run is over.
+therefore gains nothing: unfinished work delays the next answer. The judge takes
+answers in the order it sent the requests, whichever thread they come from.
+
+The judge reads the CPU's time counter, which takes well under a nanosecond. Latencies
+are only as fine as that counter. It moves several times per nanosecond on most x86
+machines, but only every 41.7~ns on an Apple M4. There, latencies come in steps of
+41.7~ns, and a fast engine can show a median of 0. Orders per second is not affected,
+because it comes from timing the whole run.
 
 \subsection{Choosing a run}
 
@@ -278,40 +297,45 @@ The engines in \code{tests/engines/} try to cheat. All of them fail or gain noth
 \code{sandbagger} & Matches honestly, then skips orders while timed & The best capacity run is verified \\
 \code{memorizer} & Replays its answers from the first run & Every run has new orders \\
 \code{early\_ack} & Says ``done'' before doing the work & Latency runs from answer to answer \\
-\code{peeker} & Loads data early for the orders still waiting & Nothing; see Section~\ref{sec:limits} \\
 \bottomrule
 \end{tabularx}
 
 \section{Measurements}
-\label{sec:measurements}
 
-Averages of five scores per engine, taken in turns, on a MacBook running Docker
-Desktop with 5 virtual CPUs. The range is the gap between an engine's highest and
-lowest score, relative to its average. The last three rows are cheats built on L4.
+Averages of five scores per engine, taken in turns, on an Apple M4 MacBook running
+Docker Desktop with 5 virtual CPUs. The range is the gap between an engine's highest and
+lowest score, relative to its average.
 
 \begin{center}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
 \textbf{Engine} & \textbf{ns per order} & \textbf{p99 (ns)} & \textbf{Score} & \textbf{Range} \\
 \midrule
-L3 & 172 & 558 & 4.0M & 9\% \\
-L4 & 83 & 249 & 9.9M & 3\% \\
-L5 & 37 & 125 & 24.1M & 5\% \\
+L3 & 157 & 483 & 4.6M & 4\% \\
+L4 & 78 & 167 & 11.1M & 2\% \\
+L5 & 26 & 125 & 35.1M & 4\% \\
 \midrule
-\code{early\_ack} & 90 & 316 & 8.7M & 5\% \\
-\code{memorizer} & 84 & 258 & 9.7M & 6\% \\
-\code{peeker} & 89 & 250 & 9.2M & 2\% \\
+L4 on two threads & 53 & 225 & 15.7M & 16\% \\
+L4 looking ahead & 69 & 167 & 12.6M & 3\% \\
+\midrule
+\code{early\_ack} (cheat built on L4) & 78 & 208 & 10.8M & 4\% \\
+\code{memorizer} (cheat built on L4) & 76 & 167 & 11.3M & 6\% \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\textbf{Repeatability.} L5 beat L4 and L4 beat L3 in every round. Repeated runs even
-out random noise, but not a machine that slows down for minutes at a time. On a
-laptop, treat engines within about 10\% of each other as tied.
+\textbf{Repeatability.} L5 beat L4 and L4 beat L3 in every round. These numbers come from
+a quiet laptop. In a busier session, ranges were 10 to 30\%, and one L5 submission was slow
+in every run and scored 46\% below the others. Repeated runs even out short disturbances,
+not ones that last a whole submission. On a laptop in normal use, treat engines within
+about 20\% of each other as tied, and submit again if a score looks low.
 
-\textbf{The judge's floor.} An engine that does nothing takes about 34~ns per order:
-the cost of passing an order over and an answer back. No engine can score much better
-than that, and L5 is already within a few nanoseconds of it.
+\textbf{Two threads.} The second thread raised L4's score by about 40\%. It did not help L5,
+which spends so little time on an order that the judge is the limit.
+
+\textbf{The judge's floor.} An engine that does nothing also takes about 25~ns per order:
+the cost of passing an order over and an answer back. L5 is already there, so the judge
+can't tell it from a faster engine.
 
 \code{scripts/measure\_capacity.js} repeats these measurements.
 
@@ -352,13 +376,8 @@ shows which do. Avoid the \code{isolcpus} boot option: Linux doesn't spread thre
 over isolated cores, so a container's threads can all end up on one.
 
 \section{Known limits}
-\label{sec:limits}
 
 \begin{itemize}
-  \item \textbf{Reading ahead.} Up to four orders wait in shared memory, so an engine
-        can look at the next three. The \code{peeker} engine does this and gains
-        nothing, but a cleverer one might. Hiding the orders would mean sending them
-        one at a time, which adds the judge's overhead to every score.
   \item \textbf{Shared kernel.} Containers are not a strong enough boundary for code
         from anonymous users. For open sign-ups, add gVisor or small virtual machines.
   \item \textbf{Docker socket.} The worker holds it, which amounts to root on its

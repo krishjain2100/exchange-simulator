@@ -3,7 +3,8 @@
 #include "Hash.h"
 #include "TradeLog.h"
 #include <algorithm>
-#include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -11,26 +12,27 @@
 
 namespace {
 
-struct Percentiles {
-  uint64_t p50 = 0, p90 = 0, p99 = 0;
-};
-
-Percentiles Summarize(std::vector<uint64_t> &samples) {
-  if (samples.empty())
-    return {};
-  const auto at = [&](double q) {
-    const size_t idx =
-        std::min(samples.size() - 1,
-                 static_cast<size_t>(q * static_cast<double>(samples.size())));
-    std::nth_element(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(idx),
-                     samples.end());
-    return samples[idx];
-  };
-  return {at(0.50), at(0.90), at(0.99)};
-}
-
 template <typename T> bool WriteAll(FILE *file, const T *data, size_t count) {
   return count == 0 || fwrite(data, sizeof(T), count, file) == count;
+}
+
+struct Percentiles {
+  uint64_t p50 = 0; // all in nanoseconds
+  uint64_t p90 = 0;
+  uint64_t p99 = 0;
+};
+
+// Only as fine as the CPU's time counter: steps of 42 ns on an Apple M4, but well
+// under 1 ns on x86. Reorders `ticks`.
+Percentiles Summarize(std::vector<uint64_t> &ticks, double ns_per_tick) {
+  if (ticks.empty())
+    return {};
+  const auto at = [&](size_t percent) {
+    const auto nth = ticks.begin() + static_cast<std::ptrdiff_t>(ticks.size() * percent / 100);
+    std::nth_element(ticks.begin(), nth, ticks.end());
+    return static_cast<uint64_t>(std::llround(static_cast<double>(*nth) * ns_per_tick));
+  };
+  return {at(50), at(90), at(99)};
 }
 
 } // namespace
@@ -38,7 +40,7 @@ template <typename T> bool WriteAll(FILE *file, const T *data, size_t count) {
 namespace Artifacts {
 
 bool WriteMetrics(RunResult &result) {
-  const Percentiles latency = Summarize(result.latencies);
+  const Percentiles latency = Summarize(result.latency_ticks, result.ns_per_tick);
 
   std::ofstream file("metrics.txt");
   file << result.orders << "," << result.trades << "," << result.duration_ns << ","

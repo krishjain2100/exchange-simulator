@@ -39,15 +39,6 @@ bool TakeAnswer(EngineClient &engine, RunResult &result) {
   return true;
 }
 
-// Converts the latencies from CPU ticks to nanoseconds.
-void ScaleToNanoseconds(std::vector<uint64_t> &latencies, uint64_t run_ticks, uint64_t run_ns) {
-  if (run_ticks == 0)
-    return;
-  const double ns_per_tick = static_cast<double>(run_ns) / static_cast<double>(run_ticks);
-  for (uint64_t &latency : latencies)
-    latency = static_cast<uint64_t>(static_cast<double>(latency) * ns_per_tick);
-}
-
 } // namespace
 
 RunResult RunAsOrdersArrive(EngineClient &engine, OrderQueue &queue) {
@@ -79,7 +70,7 @@ RunResult RunFlatOut(EngineClient &engine, std::vector<Order> orders) {
   result.order_log = std::move(orders);
   const std::vector<Order> &log = result.order_log;
   // Filled with zeros first, so that the memory is ready before the clock starts.
-  result.latencies.resize(log.size());
+  result.latency_ticks.resize(log.size());
 
   TradeLog::Reset();
   if (engine.Clear(CONTROL_TIMEOUT_NS) != EngineClient::Status::Ok) {
@@ -89,7 +80,7 @@ RunResult RunFlatOut(EngineClient &engine, std::vector<Order> orders) {
 
   size_t next = 0;
   const auto top_up = [&] {
-    while (engine.Outstanding() < Channel::kMaxOutstanding && next < log.size())
+    while (next < log.size() && engine.Outstanding() < Channel::kMaxOutstanding)
       engine.SendOrder(log[next++]);
   };
 
@@ -100,13 +91,16 @@ RunResult RunFlatOut(EngineClient &engine, std::vector<Order> orders) {
     if (!TakeAnswer(engine, result))
       break;
     const uint64_t now_ticks = CpuTicks();
-    result.latencies[result.orders - 1] = now_ticks - previous_ticks;
+    result.latency_ticks[result.orders - 1] = now_ticks - previous_ticks;
     previous_ticks = now_ticks;
   }
   result.duration_ns = MonotonicNowNs() - start_ns;
 
-  result.latencies.resize(result.orders);
-  ScaleToNanoseconds(result.latencies, previous_ticks - start_ticks, result.duration_ns);
+  result.latency_ticks.resize(result.orders);
+  // The counter's speed differs between machines, so it is measured over the run.
+  if (previous_ticks != start_ticks)
+    result.ns_per_tick = static_cast<double>(result.duration_ns) /
+                         static_cast<double>(previous_ticks - start_ticks);
   result.trades = TradeLog::TotalTrades();
   return result;
 }

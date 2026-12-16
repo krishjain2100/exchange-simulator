@@ -2,7 +2,7 @@ const { QUEUE } = require('./jobQueue');
 
 // Bump when a change makes old scores incomparable with new ones. Each version
 // has its own leaderboard; older ones stay in Redis untouched.
-const SCORING_VERSION = 6;
+const SCORING_VERSION = 7;
 const TEAMS_SET = `hackathon:v${SCORING_VERSION}:teams`;
 const JOBS_LIST = 'hackathon:jobs';
 const JOB_SEQ_KEY = 'hackathon:job_seq';

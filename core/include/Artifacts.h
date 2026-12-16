@@ -7,6 +7,7 @@
 namespace Artifacts {
 
 // metrics.txt: orders,trades,duration_ns,reason,p50,p90,p99
+// Reorders the latencies.
 bool WriteMetrics(RunResult &result);
 
 // input_ledger.bin: every order in the sequence the engine saw it.

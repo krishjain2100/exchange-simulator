@@ -10,8 +10,11 @@ struct RunResult {
   uint64_t orders = 0; // answered by the engine
   uint64_t trades = 0;
   uint64_t duration_ns = 0;        // capacity runs only
-  std::vector<uint64_t> latencies; // capacity runs only, in nanoseconds
   std::vector<Order> order_log;    // every order, in the sequence it was sent
+
+  // Capacity runs only: each order's latency, in steps of the CPU's time counter.
+  std::vector<uint64_t> latency_ticks;
+  double ns_per_tick = 0;
 
   // The engine stopped answering or broke the protocol; it can't be reused.
   bool engine_lost = false;

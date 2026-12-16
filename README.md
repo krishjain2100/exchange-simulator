@@ -14,7 +14,7 @@ docker compose up --build      # http://localhost:3000
 
 Uploaded engines are kept in Redis unless you set `S3_BUCKET_NAME`. See [.env.example](.env.example) for all settings.
 
-For development, `./start_cluster.sh` runs the services directly, with a hot-reloading frontend on http://localhost:5173. It needs Node 22, g++ and Docker.
+For development, `./start_cluster.sh` runs the services directly, with a hot-reloading frontend on http://localhost:5173. It needs Node 22, g++ and Docker, and reads your settings from `.env`.
 
 ## Write an engine
 
@@ -26,7 +26,12 @@ Implement [`ExchangeEngine`](core/include/ExchangeEngine.h) and define `CreateEn
 - Drop an order whose `sequence_id` was already seen.
 - Call `Telemetry::ReportTrade()` for every fill, inside `ProcessOrder()`.
 
-`ProcessOrder()` is called for one order at a time. Prices stay below 65,536.
+Prices stay below 65,536.
+
+Two optional features can make an engine faster:
+
+- **Two threads.** `ProcessOrder()` gets one order at a time unless you override `Threads()` and `ThreadFor()`. Then each order goes to the thread you pick, usually by instrument. [two_threads.cpp](tests/engines/two_threads.cpp) shows how.
+- **Looking ahead.** [`LookAhead::Peek()`](core/include/LookAhead.h) shows up to 63 of the orders that come next, so you can load their data early. [look_ahead.cpp](tests/engines/look_ahead.cpp) shows how.
 
 The [examples](examples/) go from naive to fast. L1 is correct but too slow to finish the capacity phase; L5 is close to the fastest the judge can measure.
 

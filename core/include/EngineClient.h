@@ -18,8 +18,8 @@ public:
   // Wait for the engine to attach and finish Init().
   Status WaitReady(uint64_t timeout_ns);
 
-  // Hands an order to the engine without waiting. At most kMaxOutstanding may
-  // be unanswered.
+  // Hands an order to the engine without waiting. At most kMaxOutstanding may be
+  // unanswered.
   void SendOrder(const Order &order);
   // Waits for the answer to the oldest unanswered order. Its trades are left in
   // messages().
@@ -36,16 +36,19 @@ public:
 private:
   void Send(Channel::Command command, uint32_t instrument, const Order &order);
   Status Await(Channel::MessageKind expected, size_t max_messages, uint64_t timeout_ns);
-  Status TakeMessages(uint64_t end, Channel::MessageKind expected, size_t max_messages);
+  Status TakeMessages(uint32_t thread, uint64_t count, Channel::MessageKind expected,
+                      size_t max_messages);
+  Status TakeEarlyMessages(Channel::MessageKind expected, size_t max_messages);
   uint32_t &MaxTrades(uint64_t id) { return max_trades_[id % Channel::kMaxOutstanding]; }
 
   Channel::Layout *channel_ = nullptr;
   std::string name_;
+  bool has_two_threads_ = false;
   std::vector<Channel::Message> messages_;
 
   // Private copies: the values in shared memory are never trusted.
   uint64_t last_id_ = 0;   // last request sent
   uint64_t oldest_id_ = 0; // oldest request without an answer
-  uint64_t head_ = 0;      // messages taken
+  std::array<uint64_t, Channel::kMaxThreads> heads_{}; // messages taken, per engine thread
   std::array<uint32_t, Channel::kMaxOutstanding> max_trades_{}; // per waiting order
 };

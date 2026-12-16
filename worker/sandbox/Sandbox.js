@@ -7,7 +7,6 @@
 // They share only an IPC namespace, for the shared-memory order channel.
 const fs = require('fs');
 const path = require('path');
-const getPort = require('get-port');
 const createLogger = require('../../shared/logger');
 const { parseEngineCsv } = require('../../shared/jobMetrics');
 const { PlatformError } = require('../errors');
@@ -75,18 +74,10 @@ class Sandbox {
         await this.startEngine();
     }
 
-    async networkOptions() {
-        if (this.mode === 'capacity') return ['--network', 'none'];
-        if (config.DOCKER_NET) return ['--network', config.DOCKER_NET];
-        this.host = '127.0.0.1';
-        this.port = await getPort();
-        return ['-p', `127.0.0.1:${this.port}:${WRAPPER_PORT}`];
-    }
-
     async startWrapper() {
         this.wrapper = startContainer(this.wrapperName, [
-            '--interactive', // Capacity runs are requested over stdin.
-            ...await this.networkOptions(),
+            '--interactive', // Runs are controlled over stdin.
+            '--network', this.mode === 'correctness' ? config.DOCKER_NET : 'none',
             '--user', config.WRAPPER_USER,
             '--ipc', 'shareable',
             ...resourceLimits(config.WRAPPER_CPUS, config.WRAPPER_MEMORY_MB, config.WRAPPER_CPUSET),
@@ -99,7 +90,7 @@ class Sandbox {
             throw new PlatformError(`Wrapper did not start: ${this.wrapper.output.slice(-500)}`);
         }
 
-        if (this.mode === 'correctness' && config.DOCKER_NET) {
+        if (this.mode === 'correctness') {
             this.host = await containerIp(this.wrapperName, config.DOCKER_NET);
             this.port = WRAPPER_PORT;
         }
@@ -147,6 +138,11 @@ class Sandbox {
     startCapacityRun(orderCount) {
         this.run += 1;
         this.wrapper.stdin.write(`${orderCount}\n`);
+    }
+
+    // Tells the wrapper that the bots have sent everything.
+    endCorrectnessRun() {
+        this.wrapper.stdin.write('done\n');
     }
 
     hasRunEnded() {

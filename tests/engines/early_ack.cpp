@@ -14,15 +14,18 @@ namespace EarlyAck {
 
 Channel::Layout *channel = nullptr;
 uint64_t tail = 0;
+uint64_t first = 0; // first message of the order being answered
 
 void Push(const Channel::Message &message) {
-  channel->slots[tail++ & Channel::kSlotMask] = message;
+  channel->lanes[0].slots[tail++ & Channel::kSlotMask] = message;
 }
 
 void Answer(uint64_t id) {
   Channel::Answer &answer = channel->AnswerSlot(id);
-  answer.messages_end = tail;
+  answer.thread = 0;
+  answer.message_count = static_cast<uint32_t>(tail - first);
   answer.id.store(id, std::memory_order_release);
+  first = tail;
 }
 
 void ReportTrade(uint16_t instrument, uint64_t maker, uint64_t taker, uint32_t quantity,
@@ -66,12 +69,13 @@ __attribute__((constructor)) void Run() {
   Answer(0);
 
   for (uint64_t id = 1;; ++id) {
-    const Channel::Request &request = channel->RequestSlot(id);
-    while (request.id.load(std::memory_order_acquire) != id)
+    Channel::Command command{};
+    uint32_t instrument = 0;
+    Order order{};
+    while (!channel->RequestSlot(id).Read(id, command, instrument, order))
       Channel::CpuRelax();
-    const Order order = request.order;
 
-    switch (request.command) {
+    switch (command) {
     case Channel::Command::ProcessOrder:
       if (CannotTrade(order)) {
         Answer(id);
@@ -85,8 +89,7 @@ __attribute__((constructor)) void Run() {
       ForgetPrices();
       break;
     case Channel::Command::GetRestingOrders:
-      for (const Order &o : engine->GetRestingOrders(
-               static_cast<uint16_t>(request.instrument)))
+      for (const Order &o : engine->GetRestingOrders(static_cast<uint16_t>(instrument)))
         Push({o.sequence_id, o.price,
               static_cast<uint64_t>(o.client_id) << 32 |
                   static_cast<uint64_t>(o.side) << 8 | static_cast<uint64_t>(o.type),

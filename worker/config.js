@@ -13,9 +13,9 @@ module.exports = {
     VERIFIER_BINARY: process.env.VERIFIER_BINARY || path.join(BUILD_DIR, 'verifier'),
 
     SANDBOX_IMAGE: process.env.SANDBOX_IMAGE || 'hft-sandbox',
-    // Network the wrapper joins when the worker itself runs in a container.
-    // Contestant containers never get a network.
-    DOCKER_NET: process.env.DOCKER_NET || '',
+    // Docker network where the bots reach the wrapper. Contestant containers never
+    // get a network.
+    DOCKER_NET: process.env.DOCKER_NET || 'hft-dev',
 
     // Different users, so neither container can touch the other's files.
     WRAPPER_USER: '10002:10002',

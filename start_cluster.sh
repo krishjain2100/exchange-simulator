@@ -1,116 +1,71 @@
 #!/bin/bash
-
+# Runs the services directly on this machine, for development. Redis, the bots
+# and the sandboxes run in Docker. Ctrl+C stops everything.
 set -euo pipefail
+cd "$(dirname "$0")"
 
-ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+export REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379}"
+export DOCKER_NET=hft-dev
+services=()
 
-# Ctrl+C stops every background service and the Redis container.
+say() { echo "[Cluster] $*"; }
+
 cleanup() {
     trap - SIGINT SIGTERM
-    echo -e "\n[Cluster] Shutting down Local Infrastructure..."
+    say "Shutting down..."
     # Services first: the worker hands its job back to Redis on the way out.
-    kill ${BACKEND_PID:-} ${FRONTEND_PID:-} ${WORKER_PID:-} ${BOT_PID:-} 2>/dev/null || true
-    wait ${WORKER_PID:-} 2>/dev/null || true
-    docker stop hft-redis > /dev/null 2>&1 || true
-    echo "[Cluster] Offline."
+    kill "${services[@]}" 2>/dev/null || true
+    wait "${services[@]}" 2>/dev/null || true
+    docker stop hft-bots hft-redis > /dev/null 2>&1 || true
     exit 0
 }
-
-# Bind the cleanup function to SIGINT (Ctrl+C) and SIGTERM
 trap cleanup SIGINT SIGTERM
 
-ensure_docker_running() {
-    if docker info > /dev/null 2>&1; then
-        return 0
-    fi
-
-    echo "[Cluster] Docker daemon is not running. Launching Docker Desktop..."
-    open -a Docker >/dev/null 2>&1 || true
-
-    local waited=0
-    local timeout=90
-    while ! docker info > /dev/null 2>&1; do
-        if [ "$waited" -ge "$timeout" ]; then
-            echo "[Cluster ERROR] Docker daemon is still unavailable after ${timeout}s. Start Docker Desktop and rerun."
-            exit 1
-        fi
-        sleep 2
-        waited=$((waited + 2))
-    done
+# start <directory> <command>...
+start() {
+    local dir=$1
+    shift
+    (cd "$dir" && exec "$@") &
+    services+=($!)
 }
 
-echo "======================================="
-echo "   Hackathon Local Testbed    "
-echo "======================================="
+wait_for_docker() {
+    docker info > /dev/null 2>&1 && return
+    say "Starting Docker Desktop..."
+    open -a Docker > /dev/null 2>&1 || true
+    for _ in $(seq 45); do
+        docker info > /dev/null 2>&1 && return
+        sleep 2
+    done
+    say "Docker is not running. Start it and try again."
+    exit 1
+}
 
-ensure_docker_running
-
-for dir in worker bot_node gateway/backend gateway/frontend; do
-    [ -d "$ROOT_DIR/$dir/node_modules" ] || (cd "$ROOT_DIR/$dir" && npm ci)
+wait_for_docker
+for dir in worker gateway/backend gateway/frontend; do
+    [ -d "$dir/node_modules" ] || (cd "$dir" && npm ci)
 done
 
-echo "[Cluster] Building sandbox image and native helpers..."
-docker build -t hft-sandbox "$ROOT_DIR" > /dev/null
-"$ROOT_DIR/scripts/build_native.sh"
+say "Building..."
+docker build -q -t hft-sandbox . > /dev/null
+docker build -q -t hft-bots -f bot_node/Dockerfile . > /dev/null
+scripts/build_native.sh verifier
 
-# ==========================================
-# 2. Boot Redis (The Message Broker)
-# ==========================================
-echo "[Cluster] 1/5 Booting Redis via Docker..."
-# Remove any stale Redis container from a previous run so reruns are idempotent.
-docker rm -f hft-redis > /dev/null 2>&1 || true
-# --rm removes the container when stopped, --name allows us to target it in cleanup
-# Bound to localhost: this Redis has no password.
-docker run --rm -p 127.0.0.1:6379:6379 -d --name hft-redis redis:8-alpine > /dev/null
-export REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379}"
+say "Starting..."
+docker network inspect "$DOCKER_NET" > /dev/null 2>&1 || docker network create "$DOCKER_NET" > /dev/null
+docker rm -f hft-redis hft-bots > /dev/null 2>&1 || true # left over from a crash
+# Only reachable from this machine: this Redis has no password.
+docker run -d --rm --name hft-redis --network "$DOCKER_NET" -p 127.0.0.1:6379:6379 \
+    redis:8-alpine > /dev/null
 until docker exec hft-redis redis-cli ping > /dev/null 2>&1; do sleep 0.2; done
+# In a container next to the sandboxes, because a thousand connections through
+# Docker Desktop's port forwarding can bring it down.
+docker run -d --rm --name hft-bots --network "$DOCKER_NET" -e REDIS_URL=redis://hft-redis:6379 \
+    hft-bots > /dev/null
 
-# ==========================================
-# 3. Boot the Gateway Backend (Express API)
-# ==========================================
-echo "[Cluster] 2/5 Starting Gateway API..."
-cd "$ROOT_DIR/gateway/backend"
-node server.js &
-BACKEND_PID=$! # Capture the Process ID of the backend
-cd "$ROOT_DIR"
+start gateway/backend node server.js
+start worker node worker.js
+start gateway/frontend npm run dev
 
-# ==========================================
-# 4. Boot the Fat Worker (Sandbox Manager)
-# ==========================================
-echo "[Cluster] 3/5 Starting Sandbox Worker..."
-cd "$ROOT_DIR/worker"
-node worker.js &
-WORKER_PID=$!
-cd "$ROOT_DIR"
-
-# ==========================================
-# 5. Boot the Bot Node (The Swarm)
-# ==========================================
-echo "[Cluster] 4/5 Starting Bot Fleet Orchestrator..."
-cd "$ROOT_DIR/bot_node"
-node bot_worker.js &
-BOT_PID=$!
-cd "$ROOT_DIR"
-
-# ==========================================
-# 6. Boot the Gateway Frontend (React)
-# ==========================================
-echo "[Cluster] 5/5 Starting React Frontend..."
-cd "$ROOT_DIR/gateway/frontend"
-# Assuming you use Vite (npm run dev). If using Create React App, change to npm start.
-npm run dev & 
-FRONTEND_PID=$!
-cd "$ROOT_DIR"
-
-echo "======================================================="
-echo "[Cluster] ALL SYSTEMS ONLINE."
-echo "[Cluster] Frontend running on http://localhost:5173"
-echo "[Cluster] Backend API running on http://localhost:3000"
-echo "[Cluster] Redis listening on Port 6379"
-echo " "
-echo "[Cluster] Watching logs... Press Ctrl+C to shut everything down."
-echo "======================================================="
-
-# The wait command blocks the script from exiting, keeping the terminal open 
-# so you can see the combined `console.log` output from all your services.
+say "Ready: http://localhost:5173 (API on http://localhost:3000). Ctrl+C to stop."
 wait
