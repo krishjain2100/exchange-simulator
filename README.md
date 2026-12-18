@@ -4,6 +4,20 @@ A judge for C++ matching engines. Upload a `.cpp` file; the platform checks that
 
 [How it works](docs/architecture.pdf) covers the design, scoring, measurements and known limits.
 
+## Results
+
+Example engines from [`examples/`](examples/), each run on 3 million generated orders (about 49% limit, 49% cancel, 2% market):
+
+| Engine | ns per order | p99 (ns) | Score |
+|---|---:|---:|---:|
+| L3 | 155 | 483 | 4.6M |
+| L4 | 77 | 167 | 11.3M |
+| **L5** | **25** | **108** | **36.7M** |
+
+L5 handles about 40 million orders per second. It replaces L4's trees and hash maps with price-indexed arrays, a bitmap for the best price and one flat hash table.
+
+Averages of five scores on an Apple M4 MacBook running Docker Desktop with 5 virtual CPUs. The judge itself takes about 15 ns per order, which is the fastest it can measure. On the M4, individual latencies are only measured in steps of 41.7 ns. [How it works](docs/architecture.pdf) explains the method and its limits.
+
 ## Run it
 
 You need Docker.
